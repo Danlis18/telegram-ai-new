@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import html
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -16,6 +15,7 @@ from telegram.error import BadRequest
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from app.bot import keyboards as kb
+from app.bot import ui
 from app.core.text import plain
 from app.core.timeutil import from_db, utc_now
 from app.db.feedback import REJECTION_REASONS
@@ -30,14 +30,19 @@ NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 Handler = Callable[[Update, ContextTypes.DEFAULT_TYPE, int, list[str]], Awaitable[None]]
 
 HELP = (
-    "ℹ️ <b>Як це працює</b>\n\n"
-    "1. Додай канали публікації та джерела в «📺 Канали».\n"
-    "2. Нові пости з джерел проходять фільтри (реклама, повтори, ліміти) і AI-редактуру.\n"
-    "3. Готовий пост приходить карткою з кнопками:\n"
-    "   🚀 опублікувати зараз · 🕒 у чергу (наступний вільний слот з урахуванням інтервалу) · 📅 запланувати.\n"
-    "4. ✏️ Ручні правки тексту та ✖️ відхилення з причиною навчають AI під твій стиль.\n"
-    "5. Автопублікація та автообробка фото вмикаються в «⚙️ Автоматизація».\n\n"
-    "Підпис каналу (футер поста) налаштовується для кожного каналу окремо."
+    f"{ui.header('man', 'auto_posting')}\n\n"
+    "<pre>"
+    "pipeline:\n"
+    "  sources ─▸ filters ─▸ ai_editor ─▸ card ─▸ channel\n\n"
+    "filters:  ліміти · реклама · гео · повтори (до AI)\n"
+    "card:     ▶ зараз · ⏱ у чергу · ◷ план\n"
+    "learning: ✎ правки й ✕ відхилення навчають AI"
+    "</pre>\n"
+    "<b>1.</b> <code>⇄ Канали</code> — додай канал публікації та джерела.\n"
+    "<b>2.</b> Готові пости приходять карткою. <code>⏱ У чергу</code> ставить пост у найближчий вільний слот "
+    "з урахуванням інтервалу.\n"
+    "<b>3.</b> <code>⚙ Автоматизація</code> — автопублікація і автообробка фото.\n"
+    "<b>4.</b> Підпис поста задається для кожного каналу окремо."
 )
 
 
@@ -172,8 +177,8 @@ class BotApplication:
             await self._answer(update, "Немає доступу", alert=True)
         elif update.effective_message:
             await update.effective_message.reply_text(
-                "🔒 Доступ лише для користувачів цього робочого простору.\n"
-                f"Твій Telegram ID: <code>{user.id if user else '—'}</code> — передай його власнику.",
+                f"{ui.header('login')}\n<pre>permission denied</pre>"
+                f"<code>uid={user.id if user else '—'}</code>\n" + ui.comment("передай цей ID власнику, щоб отримати доступ"),
                 parse_mode="HTML",
             )
         return None
@@ -226,15 +231,19 @@ class BotApplication:
             return
         url = self.s.settings.miniapp_url
         if not url:
-            await update.effective_message.reply_text("Mini App не налаштовано: потрібен публічний HTTPS-домен (MINIAPP_PUBLIC_URL).")
+            await update.effective_message.reply_text(
+                ui.err("Mini App не налаштовано: потрібен публічний HTTPS-домен (MINIAPP_PUBLIC_URL)"), parse_mode="HTML"
+            )
             return
         await update.effective_message.reply_text(
-            "📱 Робочий простір у Mini App:", reply_markup=kb.markup([[Btn("Відкрити", web_app=WebAppInfo(url=url))]])
+            f"{ui.header('open', 'mini_app')}",
+            parse_mode="HTML",
+            reply_markup=kb.markup([[Btn(">_ Відкрити", web_app=WebAppInfo(url=url))]]),
         )
 
     async def cmd_id(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
-        await update.effective_message.reply_text(f"Твій Telegram ID: <code>{user.id}</code>", parse_mode="HTML")
+        await update.effective_message.reply_text(f"{ui.header('whoami')}\n<pre>uid={user.id}</pre>", parse_mode="HTML")
 
     async def on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         log.error("Bot handler failed", exc_info=context.error)
@@ -265,16 +274,19 @@ class BotApplication:
 
     async def _show_menu(self, update: Update, uid: int) -> None:
         counts = await self._counts(uid)
-        reader = "🟢" if self.s.reader.online else "🔴"
-        premium = "🟢" if self.s.premium.online else ("⚪" if not self.s.premium.configured else "🔴")
-        text = (
-            f"🗞 <b>{html.escape(self.s.settings.brand_name)}</b>\n\n"
-            f"✅ Готові: <b>{counts.get('ready', 0)}</b> · 🕒 Заплановані: <b>{counts.get('scheduled', 0)}</b>"
-            f" · 📤 Опубліковано: <b>{counts.get('published', 0)}</b>\n"
-            f"Reader {reader} · Premium {premium}"
+        premium = None if not self.s.premium.configured else self.s.premium.online
+        text = f"{ui.header(ui.slug(self.s.settings.brand_name))} <b>control</b>\n" + ui.kv(
+            [
+                ("ready", counts.get("ready", 0)),
+                ("scheduled", counts.get("scheduled", 0)),
+                ("published", counts.get("published", 0)),
+                ("errors", counts.get("failed", 0)),
+                ("reader", ui.state(self.s.reader.online)),
+                ("premium", ui.state(premium)),
+            ]
         )
         if not await self.s.workspace.list_targets(uid):
-            text += "\n\n👉 Почни з «📺 Канали»: додай канал публікації та джерела."
+            text += "\n" + ui.comment("почни з ⇄ Канали: додай канал публікації та джерела")
         await self._show(
             update, text, kb.main_menu(owner=self.s.settings.is_owner(uid), miniapp_url=self.s.settings.miniapp_url, counts=counts)
         )
@@ -291,49 +303,68 @@ class BotApplication:
 
     async def cb_queue(self, update, context, uid, args) -> None:
         tab = args[0] if args else "r"
-        statuses, title, order = {
-            "s": ((SCHEDULED,), "📅 Заплановані", "scheduled_at ASC"),
-            "f": ((FAILED,), "🔴 Помилки публікації", "id DESC"),
-        }.get(tab, ((READY,), "📰 Готові до публікації", "score DESC, id DESC"))
+        statuses, path, order = {
+            "s": ((SCHEDULED,), "scheduled", "scheduled_at ASC"),
+            "f": ((FAILED,), "errors", "id DESC"),
+        }.get(tab, ((READY,), "ready", "score DESC, id DESC"))
         rows = await self.s.posts.list(uid, statuses, limit=20, order=order)
+        title = ui.header("queue", path)
         if not rows:
-            await self._show(update, f"{title}\n\nПорожньо.", kb.markup([kb.back()]))
+            await self._show(update, f"{title}\n<pre>0 items</pre>", kb.markup([kb.back()]))
             return
         buttons = []
         for row in rows:
             when = ""
             if row["status"] == SCHEDULED:
                 when = (from_db(row.get("scheduled_at")) or utc_now()).astimezone(self.s.settings.tz).strftime("%d.%m %H:%M ")
-            label = f"{when}{int(row.get('score') or 0)}% · {plain(row.get('rewritten_text'))[:40]}"
+            label = f"{when}{int(row.get('score') or 0)}% │ {plain(row.get('rewritten_text'))[:40]}"
             buttons.append([Btn(label, callback_data=f"p:{row['id']}")])
-        buttons.append([Btn("🔄 Оновити", callback_data=f"q:{tab}"), Btn("🏠 Меню", callback_data="m")])
-        await self._show(update, f"{title}: <b>{len(rows)}</b>\nНатисни пост, щоб відкрити картку.", kb.markup(buttons))
+        buttons.append([Btn("⟳ refresh", callback_data=f"q:{tab}"), Btn("‹ cd ~", callback_data="m")])
+        await self._show(
+            update, f"{title}\n<pre>{len(rows)} items</pre>{ui.comment('обери пост, щоб відкрити картку')}", kb.markup(buttons)
+        )
 
     async def cb_archive(self, update, context, uid, args) -> None:
         rows = await self.s.posts.list(uid, ARCHIVE_STATUSES, limit=15)
-        icons = {"published": "📤", "skipped": "⏭", "rejected": "🚫", "ai_error": "🔴", "raw": "📎", "advertising": "🛑", "duplicate": "🔁"}
-        lines = [f"{icons.get(r['status'], '•')} #{r['id']} · {int(r.get('score') or 0)}% · {html.escape(str(r['source']))}" for r in rows]
-        await self._show(update, "📦 <b>Архів</b>\n\n" + ("\n".join(lines) or "Порожньо."), kb.markup([kb.back()]))
+        codes = {
+            "published": "SENT",
+            "skipped": "SKIP",
+            "rejected": "REJ ",
+            "ai_error": "ERR ",
+            "raw": "RAW ",
+            "advertising": "ADS ",
+            "duplicate": "DUP ",
+        }
+        lines = [f"[{codes.get(r['status'], '----')}] #{r['id']:<5} {int(r.get('score') or 0):>3}%  {str(r['source'])[:22]}" for r in rows]
+        body = "<pre>" + ui.esc("\n".join(lines) or "empty") + "</pre>"
+        await self._show(update, f"{ui.header('archive', 'tail -15')}\n{body}", kb.markup([kb.back()]))
 
     async def cb_stats(self, update, context, uid, args) -> None:
         stats = await self.s.posts.stats(uid)
         usage = await self.s.feedback.usage(uid)
         learned = await self.s.feedback.corrections_count(uid)
         missing = [m for m in (await self.s.workspace.get_global("missing_sources")).split(",") if m]
-        text = (
-            "📊 <b>Статистика</b>\n\n"
-            f"📥 Сьогодні отримано: <b>{stats.get('today', 0)}</b>\n"
-            f"✅ Готові: <b>{stats.get('ready', 0)}</b> · 🕒 Заплановані: <b>{stats.get('scheduled', 0)}</b>\n"
-            f"📤 Опубліковано: <b>{stats.get('published', 0)}</b> · 🔴 Помилки: <b>{stats.get('failed', 0)}</b>\n"
-            f"🚫 Відхилено AI: <b>{stats.get('rejected', 0)}</b> · 🔁 Повтори: <b>{stats.get('duplicate', 0)}</b>"
-            f" · 🛑 Реклама: <b>{stats.get('advertising', 0)}</b>\n"
-            f"🧠 Середній score: <b>{stats.get('avg_score', 0)}%</b> · ✏️ Правок для навчання: <b>{learned}</b>\n"
-            f"🤖 AI: тексти <b>{usage.get('text_generations', 0)}</b>, фото <b>{usage.get('image_edits', 0)}</b>, "
-            f"генерації <b>{usage.get('image_generations', 0)}</b>, помилки <b>{usage.get('text_errors', 0) + usage.get('image_errors', 0)}</b>\n"
-            f"📡 Джерела reader: <b>{self.s.reader.source_status()['active']}</b>"
-            + (f", недоступні: {html.escape(', '.join('@' + m for m in missing[:10]))}" if missing else "")
+        text = f"{ui.header('stats')}\n" + ui.kv(
+            [
+                ("today_in", stats.get("today", 0)),
+                ("ready", stats.get("ready", 0)),
+                ("scheduled", stats.get("scheduled", 0)),
+                ("published", stats.get("published", 0)),
+                ("pub_errors", stats.get("failed", 0)),
+                ("ai_rejected", stats.get("rejected", 0)),
+                ("duplicates", stats.get("duplicate", 0)),
+                ("ads_blocked", stats.get("advertising", 0)),
+                ("avg_score", f"{stats.get('avg_score', 0)}%"),
+                ("learned_edits", learned),
+                ("ai_texts", usage.get("text_generations", 0)),
+                ("ai_photos", usage.get("image_edits", 0) + usage.get("image_generations", 0)),
+                ("ai_errors", usage.get("text_errors", 0) + usage.get("image_errors", 0)),
+                ("sources", self.s.reader.source_status()["active"]),
+            ]
         )
-        await self._show(update, text, kb.markup([[Btn("🔄 Оновити", callback_data="st"), Btn("🏠 Меню", callback_data="m")]]))
+        if missing:
+            text += "\n" + ui.comment("недоступні: " + ", ".join("@" + m for m in missing[:10]))
+        await self._show(update, text, kb.markup([[Btn("⟳ refresh", callback_data="st"), Btn("‹ cd ~", callback_data="m")]]))
 
     # ---- post card ---------------------------------------------------------------------------------------
     async def _post_or_fail(self, uid: int, post_id: int) -> dict:
@@ -359,23 +390,23 @@ class BotApplication:
 
     async def cb_publish(self, update, context, uid, args) -> None:
         post_id = self._ids(args)[0]
-        await self._answer(update, "Публікую…")
+        await self._answer(update, "> publishing…")
         outcome = await self.s.actions.publish(uid, post_id)
         await self._report_publish(update, outcome)
 
     async def _report_publish(self, update: Update, outcome: PublishOutcome) -> None:
         if outcome.ok:
-            text = "✅ Уже опубліковано" if outcome.already else f"✅ Опубліковано в «{outcome.target}»"
+            text = "[ OK ] вже опубліковано" if outcome.already else f"[ OK ] → {outcome.target}"
         elif outcome.retry_at:
-            text = "⏳ Telegram тимчасово недоступний — повторю автоматично"
+            text = "[WAIT] Telegram недоступний — повторю автоматично"
         else:
-            text = f"🔴 {outcome.error[:180]}"
+            text = f"[ERR!] {outcome.error[:180]}"
         await self._answer(update, text, alert=not outcome.ok)
 
     async def cb_enqueue(self, update, context, uid, args) -> None:
         result = await self.s.actions.enqueue(uid, self._ids(args)[0])
         if isinstance(result, datetime):
-            await self._answer(update, f"🕒 У черзі: {result.astimezone(self.s.settings.tz):%d.%m %H:%M}")
+            await self._answer(update, f"[QUEUE] слот {result.astimezone(self.s.settings.tz):%d.%m %H:%M}")
         else:
             await self._report_publish(update, result)
 
@@ -385,7 +416,7 @@ class BotApplication:
 
     async def _schedule(self, update, uid: int, post_id: int, when: datetime) -> None:
         result = await self.s.actions.schedule(uid, post_id, when)
-        await self._answer(update, f"📅 Заплановано на {result.astimezone(self.s.settings.tz):%d.%m %H:%M}")
+        await self._answer(update, f"[PLAN] {result.astimezone(self.s.settings.tz):%d.%m %H:%M}")
 
     async def cb_schedule_in(self, update, context, uid, args) -> None:
         post_id, minutes = self._ids(args)[:2]
@@ -406,8 +437,8 @@ class BotApplication:
         self._await(context, "schedule", post_id=post_id)
         await self.s.cards.notify(
             uid,
-            f"📅 Надішли час для поста #{post_id}: <code>18:30</code>, <code>25.12 18:30</code> або "
-            f"<code>25.12.2026 18:30</code> ({html.escape(self.s.settings.tz.key)}).",
+            f"{ui.header('schedule', f'post_{post_id}')}\n<code>18:30 · 25.12 18:30 · 25.12.2026 18:30</code>\n"
+            + ui.comment(f"часовий пояс {self.s.settings.tz.key}"),
             kb.cancel(f"card:{post_id}"),
         )
 
@@ -419,40 +450,43 @@ class BotApplication:
         self._await(context, "edit_text", post_id=post["id"])
         await self.s.cards.notify(
             uid,
-            f"✏️ <b>Редагування #{post['id']}</b> — скопіюй, виправ і надішли наступним повідомленням "
-            "(форматування і Premium emoji зберігаються):",
+            f"{ui.header('vim', f'post_{post["id"]}.html')}\n"
+            + ui.comment("скопіюй текст нижче, виправ і надішли наступним повідомленням; форматування і Premium emoji зберігаються"),
             kb.cancel(f"card:{post['id']}"),
         )
         await self.s.cards.notify(uid, post.get("rewritten_text") or "—")
 
     async def cb_regenerate(self, update, context, uid, args) -> None:
-        await self._answer(update, "🧠 Готую інший варіант…")
+        await self._answer(update, "> ai rewrite…")
         await self.s.bot.send_chat_action(uid, ChatAction.TYPING)
         await self.s.actions.regenerate(uid, self._ids(args)[0])
 
     async def cb_original(self, update, context, uid, args) -> None:
         post = await self._post_or_fail(uid, self._ids(args)[0])
+        source = post.get("original_text") or "—"
         await self.s.cards.notify(
-            uid, f"👁 <b>Джерело #{post['id']}</b> · {html.escape(str(post['source']))}\n\n{post.get('original_text') or '—'}"[:4000]
+            uid, f"{ui.header('cat', f'source_{post["id"]}.txt')} <code>{ui.esc(post['source'])}</code>\n\n{source}"[:4000]
         )
 
     async def cb_photos(self, update, context, uid, args) -> None:
         post_id = self._ids(args)[0]
-        await self._answer(update, "🧹 Обробляю фото, це займе до хвилини…")
-        progress = await self.s.cards.notify(uid, f"🧹 Фото поста #{post_id}: починаю…")
+        await self._answer(update, "◐ Обробляю фото, це займе до хвилини…")
+        progress = await self.s.cards.notify(uid, f"{ui.header('ai', 'clean_photos')}\n<code>{ui.bar(0, 1)} init…</code>")
 
         async def report(index: int, total: int) -> None:
             await self.s.bot.send_chat_action(uid, ChatAction.UPLOAD_PHOTO)
             if progress:
                 try:
-                    await progress.edit_text(f"🧹 Фото поста #{post_id}: {index}/{total}…")
+                    await progress.edit_text(
+                        f"{ui.header('ai', 'clean_photos')}\n<code>{ui.bar(index - 1, total)} post#{post_id}</code>", parse_mode="HTML"
+                    )
                 except BadRequest:
                     pass
 
         result = await self.s.actions.clean_photos(uid, post_id, report)
-        summary = f"✅ Оброблено фото: {result.edited}/{result.total}"
+        summary = f"{ui.header('ai', 'clean_photos')}\n<code>{ui.bar(result.edited, result.total)} done</code>"
         if result.failures:
-            summary += "\n⚠️ " + "\n".join(html.escape(f) for f in result.failures[:4]) + "\nДля них залишено оригінал."
+            summary += "\n<pre>" + ui.esc("\n".join(result.failures[:4])) + "</pre>" + ui.comment("для них залишено оригінал")
         if progress:
             try:
                 await progress.edit_text(summary, parse_mode="HTML")
@@ -479,27 +513,31 @@ class BotApplication:
     async def cb_reject(self, update, context, uid, args) -> None:
         post_id, code = int(args[0]), args[1] if len(args) > 1 else "skip"
         await self.s.actions.reject(uid, post_id, code)
-        await self._answer(update, "Пропущено" if code == "skip" else "Відхилено — AI врахує це і пошукає заміну")
+        await self._answer(update, "[SKIP] пропущено" if code == "skip" else "[REJ] AI врахує це і пошукає заміну")
 
     async def cb_reject_custom(self, update, context, uid, args) -> None:
         post_id = self._ids(args)[0]
         self._await(context, "reject", post_id=post_id)
         await self.s.cards.notify(
-            uid, f"✍️ Напиши причину відхилення поста #{post_id} — AI врахує її для наступних новин.", kb.cancel(f"card:{post_id}")
+            uid,
+            f"{ui.header('reject', f'post_{post_id}')}\n{ui.comment('напиши причину — AI врахує її для наступних новин')}",
+            kb.cancel(f"card:{post_id}"),
         )
 
     # ---- automation & AI settings ----------------------------------------------------------------------------
     async def cb_automation(self, update, context, uid, args) -> None:
         ws = await self.s.workspace.settings(uid)
         target = await self.s.workspace.default_target(uid)
-        text = (
-            "⚙️ <b>Автоматизація</b>\n\n"
-            f"Публікація: <b>{'автоматична (через чергу)' if ws.publish_auto else 'після підтвердження'}</b>\n"
-            f"Обробка фото: <b>{'автоматична' if ws.photo_auto else 'вручну'}</b>\n"
-            f"Збір з джерел: <b>{'⏸ на паузі' if ws.paused else '🟢 працює'}</b>\n"
-            f"Пости без фото/відео: <b>{'пропускати' if ws.require_media else 'приймати'}</b>\n"
-            f"Канал за замовчуванням: <b>{html.escape((target or {}).get('title') or (target or {}).get('channel_ref') or 'не задано')}</b>\n"
-            f"Поріг AI: <b>{self.s.settings.min_publish_score}%</b> · Часовий пояс: <b>{html.escape(self.s.settings.tz.key)}</b>"
+        text = f"{ui.header('config', 'automation')}\n" + ui.kv(
+            [
+                ("publish", "auto → queue" if ws.publish_auto else "manual"),
+                ("photo_edit", "auto" if ws.photo_auto else "manual"),
+                ("collector", "paused" if ws.paused else "running"),
+                ("text_only", "skip" if ws.require_media else "accept"),
+                ("channel", (target or {}).get("title") or (target or {}).get("channel_ref") or "—"),
+                ("ai_threshold", f"{self.s.settings.min_publish_score}%"),
+                ("timezone", self.s.settings.tz.key),
+            ]
         )
         await self._show(update, text, kb.automation(ws))
 
@@ -520,23 +558,24 @@ class BotApplication:
         ws = await self.s.workspace.settings(uid)
 
         def short(value: str) -> str:
-            value = value.strip()
-            return html.escape(value[:120] + ("…" if len(value) > 120 else "")) if value else "<i>стандарт</i>"
+            value = " ".join(value.split())
+            return (value[:34] + "…" if len(value) > 34 else value) if value else "default"
 
-        text = (
-            "🧠 <b>AI і фото</b>\n\n"
-            f"🎯 Тематика каналу: {short(ws.channel_topic)}\n"
-            f"✍️ Промт тексту: {short(ws.text_prompt)}\n"
-            f"🙂 Правила emoji: {short(ws.emoji_prompt)}\n"
-            f"🖼 Промт фото: {short(ws.image_prompt)}\n"
-            f"🏷 Логотип на фото: <b>{'є' if ws.brand_logo_b64 else 'немає'}</b>\n"
-            f"🧩 Шаблон-накладка: <b>{'увімкнено' if ws.template_enabled else 'вимкнено'}</b>"
+        text = f"{ui.header('config', 'ai')}\n" + ui.kv(
+            [
+                ("topic", short(ws.channel_topic)),
+                ("text_rules", short(ws.text_prompt)),
+                ("emoji_rules", short(ws.emoji_prompt)),
+                ("photo_rules", short(ws.image_prompt)),
+                ("logo", "set" if ws.brand_logo_b64 else "none"),
+                ("template", "on" if ws.template_enabled else "off"),
+            ]
         )
         rows = [
-            [Btn("🎯 Тематика", callback_data="pmt:topic"), Btn("✍️ Текст", callback_data="pmt:text")],
-            [Btn("🙂 Emoji", callback_data="pmt:emoji"), Btn("🖼 Фото", callback_data="pmt:image")],
-            [Btn("🏷 Логотип", callback_data="logo")] + ([Btn("🗑 Прибрати лого", callback_data="logox")] if ws.brand_logo_b64 else []),
-            [Btn("🧩 Шаблони", callback_data="tpl")],
+            [Btn("⌖ Тематика", callback_data="pmt:topic"), Btn("✎ Текст", callback_data="pmt:text")],
+            [Btn("☺ Emoji", callback_data="pmt:emoji"), Btn("◐ Фото", callback_data="pmt:image")],
+            [Btn("◆ Логотип", callback_data="logo")] + ([Btn("rm лого", callback_data="logox")] if ws.brand_logo_b64 else []),
+            [Btn("▦ Шаблони", callback_data="tpl")],
             kb.back(),
         ]
         await self._show(update, text, kb.markup(rows))
@@ -550,11 +589,16 @@ class BotApplication:
             "image": "правила для обробки фото",
         }
         await self._ask(
-            update, context, "prompt", f"Надішли {labels.get(kind, 'текст')}.\n<code>-</code> — скинути до стандарту.", "ai", key=kind
+            update,
+            context,
+            "prompt",
+            f"{ui.header('config', f'ai/{kind}')}\n{ui.comment('надішли ' + labels.get(kind, 'текст'))}\n<code>-</code> — скинути до стандарту",
+            "ai",
+            key=kind,
         )
 
     async def cb_logo(self, update, context, uid, args) -> None:
-        await self._ask(update, context, "logo", "🏷 Надішли логотип (PNG з прозорістю найкраще — як файл).", "ai")
+        await self._ask(update, context, "logo", f"{ui.header('upload', 'logo')}\n{ui.comment('надішли PNG з прозорістю файлом')}", "ai")
 
     async def cb_logo_delete(self, update, context, uid, args) -> None:
         await self.s.workspace.set_setting(uid, "brand_logo_b64", "")
@@ -562,20 +606,26 @@ class BotApplication:
 
     async def cb_templates(self, update, context, uid, args) -> None:
         ws = await self.s.workspace.settings(uid)
-        rows = [[Btn(("🟢 Накладка увімкнена" if ws.template_enabled else "⚪ Накладка вимкнена"), callback_data="tplm")]]
+        rows = [[Btn(kb.toggle(ws.template_enabled, "Накладка шаблону"), callback_data="tplm")]]
         for item in await self.s.feedback.templates(uid):
-            mark = "✅ " if item["id"] == ws.selected_template_id else ""
+            mark = "● " if item["id"] == ws.selected_template_id else "○ "
             rows.append(
                 [
-                    Btn(f"{mark}#{item['id']} · {item['name'][:30]}", callback_data=f"tpls:{item['id']}"),
-                    Btn("🗑", callback_data=f"tpld:{item['id']}"),
+                    Btn(f"{mark}#{item['id']} {item['name'][:30]}", callback_data=f"tpls:{item['id']}"),
+                    Btn("rm", callback_data=f"tpld:{item['id']}"),
                 ]
             )
-        rows += [[Btn("➕ Додати PNG-шаблон", callback_data="tplu")], kb.back("ai")]
-        await self._show(update, "🧩 <b>Шаблони</b>\nPNG з прозорістю накладається на оброблене фото.", kb.markup(rows))
+        rows += [[Btn("+ Додати PNG-шаблон", callback_data="tplu")], kb.back("ai")]
+        await self._show(
+            update,
+            f"{ui.header('config', 'ai/templates')}\n{ui.comment('PNG з прозорістю накладається на оброблене фото')}",
+            kb.markup(rows),
+        )
 
     async def cb_template_upload(self, update, context, uid, args) -> None:
-        await self._ask(update, context, "template", "Надішли PNG-шаблон файлом (без стиснення).", "tpl")
+        await self._ask(
+            update, context, "template", f"{ui.header('upload', 'template')}\n{ui.comment('надішли PNG файлом, без стиснення')}", "tpl"
+        )
 
     async def cb_template_mode(self, update, context, uid, args) -> None:
         ws = await self.s.workspace.settings(uid)
@@ -609,28 +659,36 @@ class BotApplication:
                 await self.s.workspace.set_setting(uid, "web_max_per_day", ws.web_max_per_day + delta)
             ws = await self.s.workspace.settings(uid)
         key = await self.s.ai.key_status(uid)
-        text = (
-            "🌐 <b>Зовнішні джерела та AI-ключ</b>\n\n"
-            f"Web-новини (RSS): <b>{'увімкнено' if ws.web_enabled else 'вимкнено'}</b> · поріг WebRank <b>{ws.web_min_score}</b>"
-            f" · до <b>{ws.web_max_per_day}</b>/день\n"
-            f"Щоденні топ-матчі: <b>{'увімкнено' if ws.fixtures_enabled else 'вимкнено'}</b>\n"
-            f"OpenAI ключ: <b>{'власний ' + key['masked'] if key['custom'] else ('спільний' if key['shared_available'] else 'не задано')}</b>"
+        openai = f"own {key['masked']}" if key["custom"] else ("shared" if key["shared_available"] else "missing")
+        text = f"{ui.header('config', 'external')}\n" + ui.kv(
+            [
+                ("rss_news", "on" if ws.web_enabled else "off"),
+                ("web_rank", f">= {ws.web_min_score}"),
+                ("web_daily", f"<= {ws.web_max_per_day}"),
+                ("fixtures", "on" if ws.fixtures_enabled else "off"),
+                ("openai_key", openai),
+            ]
         )
         rows = [
             [
-                Btn(("🟢 Web-новини" if ws.web_enabled else "⚪ Web-новини"), callback_data="ext:web"),
-                Btn(("🟢 Топ-матчі" if ws.fixtures_enabled else "⚪ Топ-матчі"), callback_data="ext:fx"),
+                Btn(kb.toggle(ws.web_enabled, "RSS-новини"), callback_data="ext:web"),
+                Btn(kb.toggle(ws.fixtures_enabled, "Топ-матчі"), callback_data="ext:fx"),
             ],
-            [Btn("− WebRank", callback_data="ext:sc:-5"), Btn("+ WebRank", callback_data="ext:sc:5")],
-            [Btn("− на день", callback_data="ext:dl:-1"), Btn("+ на день", callback_data="ext:dl:1")],
-            [Btn("🔑 Власний OpenAI ключ", callback_data="key")]
-            + ([Btn("🗑 Видалити ключ", callback_data="keyx")] if key["custom"] else []),
+            [Btn("− rank", callback_data="ext:sc:-5"), Btn("+ rank", callback_data="ext:sc:5")],
+            [Btn("− daily", callback_data="ext:dl:-1"), Btn("+ daily", callback_data="ext:dl:1")],
+            [Btn("⚿ Власний OpenAI ключ", callback_data="key")] + ([Btn("rm ключ", callback_data="keyx")] if key["custom"] else []),
             kb.back(),
         ]
         await self._show(update, text, kb.markup(rows))
 
     async def cb_key(self, update, context, uid, args) -> None:
-        await self._ask(update, context, "api_key", "🔑 Надішли OpenAI API key (sk-…). Повідомлення з ключем буде одразу видалено.", "ext")
+        await self._ask(
+            update,
+            context,
+            "api_key",
+            f"{ui.header('auth', 'openai')}\n{ui.comment('надішли ключ sk-… — повідомлення з ключем одразу видалиться')}",
+            "ext",
+        )
 
     async def cb_key_delete(self, update, context, uid, args) -> None:
         await self.s.ai.delete_workspace_key(uid)
@@ -642,7 +700,7 @@ class BotApplication:
         overview = await self.s.quotas.overview(uid, ws)
         await self._show(
             update,
-            "⏱ <b>Ліміти</b>\nСкільки готових постів приймати за період та мінімальний інтервал між ними (він же — крок черги публікацій).",
+            f"{ui.header('config', 'limits')}\n{ui.comment('posts — скільки готових постів за період; gap — інтервал між ними, він же крок черги')}",
             kb.quotas(overview),
         )
 
@@ -665,46 +723,55 @@ class BotApplication:
         targets = await self.s.workspace.list_targets(uid)
         sources = await self.s.workspace.list_sources(uid)
         by_id = {t["id"]: t for t in targets}
-        rows = [[Btn("📺 КАНАЛИ ПУБЛІКАЦІЇ", callback_data="noop")]]
+        rows = [[Btn("── targets ──", callback_data="noop")]]
         for t in targets:
-            mark = "⭐ " if t["is_default"] else ""
+            mark = "● " if t["is_default"] else "○ "
             rows.append(
-                [Btn(f"{mark}{(t.get('title') or t['channel_ref'])[:30]} · {t['source_count']} джерел", callback_data=f"cht:{t['id']}")]
+                [Btn(f"{mark}{(t.get('title') or t['channel_ref'])[:30]} [{t['source_count']} src]", callback_data=f"cht:{t['id']}")]
             )
-        rows.append([Btn("➕ Додати канал публікації", callback_data="chta")])
-        rows.append([Btn("📡 ДЖЕРЕЛА", callback_data="noop")])
+        rows.append([Btn("+ Канал публікації", callback_data="chta")])
+        rows.append([Btn("── sources ──", callback_data="noop")])
         for src in sources:
-            target = by_id.get(src.get("target_id")) or next((t for t in targets if t["is_default"]), None)
+            target = by_id.get(src.get("target_id"))
             label = (target.get("title") or target["channel_ref"])[:18] if target else "—"
             rows.append(
-                [Btn(f"@{src['username']} → {label}", callback_data=f"chsr:{src['id']}"), Btn("🗑", callback_data=f"chsx:{src['id']}")]
+                [Btn(f"@{src['username']} → {label}", callback_data=f"chsr:{src['id']}"), Btn("rm", callback_data=f"chsx:{src['id']}")]
             )
         if targets:
-            rows.append([Btn("➕ Додати джерела", callback_data=f"chsa:{targets[0]['id']}")])
+            rows.append([Btn("+ Джерела", callback_data=f"chsa:{targets[0]['id']}")])
         rows.append(kb.back())
         missing = [m for m in (await self.s.workspace.get_global("missing_sources")).split(",") if m]
         own_missing = [s["username"] for s in sources if s["username"] in missing]
-        note = f"\n⚠️ Недоступні для reader: {html.escape(', '.join('@' + m for m in own_missing))}" if own_missing else ""
-        await self._show(
-            update, "📺 <b>Канали</b>\nДжерело публікується в канал, до якого прив’язане (⭐ — за замовчуванням)." + note, kb.markup(rows)
+        text = f"{ui.header('channels')}\n" + ui.kv(
+            [("targets", len(targets)), ("sources", len(sources)), ("unreachable", len(own_missing))]
         )
+        text += ui.comment("● — основний канал; джерело публікується в канал, до якого прив’язане")
+        if own_missing:
+            text += "\n" + ui.err("reader не бачить: " + ", ".join("@" + m for m in own_missing))
+        await self._show(update, text, kb.markup(rows))
 
     async def cb_target_view(self, update, context, uid, args) -> None:
         target = await self.s.workspace.get_target(uid, self._ids(args)[0])
         if not target:
             raise ActionError("Канал не знайдено")
         sources = [s for s in await self.s.workspace.list_sources(uid) if s.get("target_id") == target["id"]]
-        signature = target.get("signature_html") or "<i>не задано</i>"
+        signature = target.get("signature_html") or "<i>— без підпису</i>"
         text = (
-            f"📺 <b>{html.escape(target.get('title') or target['channel_ref'])}</b>\n<code>{html.escape(target['channel_ref'])}</code>\n\n"
-            f"✍️ Підпис поста:\n{signature}\n\n"
-            f"📡 Джерела: {html.escape(', '.join('@' + s['username'] for s in sources)) or '—'}\n\n"
-            "Бот і Premium-акаунт мають бути адмінами каналу з правом публікації."
+            f"{ui.header('channels', ui.slug(target.get('title') or target['channel_ref']))}\n"
+            + ui.kv(
+                [
+                    ("ref", target["channel_ref"]),
+                    ("default", "yes" if target["is_default"] else "no"),
+                    ("sources", ", ".join("@" + s["username"] for s in sources) or "—"),
+                ]
+            )
+            + f"<b>signature:</b>\n{signature}\n\n"
+            + ui.comment("бот і Premium-акаунт мають бути адмінами каналу з правом публікації")
         )
         rows = [
-            [Btn("➕ Джерела сюди", callback_data=f"chsa:{target['id']}"), Btn("✍️ Підпис", callback_data=f"chsg:{target['id']}")],
-            [] if target["is_default"] else [Btn("⭐ Зробити основним", callback_data=f"chtd:{target['id']}")],
-            [Btn("🗑 Видалити канал", callback_data=f"chtx:{target['id']}")],
+            [Btn("+ Джерела сюди", callback_data=f"chsa:{target['id']}"), Btn("✎ Підпис", callback_data=f"chsg:{target['id']}")],
+            [] if target["is_default"] else [Btn("● Зробити основним", callback_data=f"chtd:{target['id']}")],
+            [Btn("rm канал", callback_data=f"chtx:{target['id']}")],
             kb.back("ch"),
         ]
         await self._show(update, text, kb.markup(rows))
@@ -714,8 +781,8 @@ class BotApplication:
             update,
             context,
             "target_add",
-            "Надішли канал: <code>@username</code> або <code>-100…</code>, за бажанням — назву після пробілу.\n"
-            "Спершу додай бота (і Premium-акаунт) адміном каналу.",
+            f"{ui.header('channels', 'add')}\n<code>@username [назва]</code> або <code>-100… [назва]</code>\n"
+            + ui.comment("спершу додай бота (і Premium-акаунт) адміном каналу"),
             "ch",
         )
 
@@ -729,7 +796,9 @@ class BotApplication:
             update,
             context,
             "signature",
-            "✍️ Надішли підпис, що додається в кінці кожного поста (можна з посиланням і Premium emoji).\n<code>-</code> — без підпису.",
+            f"{ui.header('channels', 'signature')}\n"
+            + ui.comment("надішли підпис для кінця кожного поста: можна посилання і Premium emoji")
+            + "\n<code>-</code> — без підпису",
             f"cht:{target_id}",
             target_id=target_id,
         )
@@ -738,11 +807,11 @@ class BotApplication:
         target_id = self._ids(args)[0]
         await self._show(
             update,
-            "Видалити канал? Його джерела перейдуть на основний канал.",
+            f"{ui.header('rm', 'channel')}\n<pre>are you sure? [y/N]</pre>" + ui.comment("джерела перейдуть на основний канал"),
             kb.markup(
                 [
-                    [Btn("🗑 Так, видалити", callback_data=f"chtxok:{target_id}")],
-                    kb.back(f"cht:{target_id}", "↩️ Ні"),
+                    [Btn("y — видалити", callback_data=f"chtxok:{target_id}")],
+                    kb.back(f"cht:{target_id}", "N — скасувати"),
                 ]
             ),
         )
@@ -757,7 +826,8 @@ class BotApplication:
             update,
             context,
             "source_add",
-            "📡 Надішли публічні канали-джерела: <code>@channel</code> або посилання t.me, можна кілька через пробіл.",
+            f"{ui.header('sources', 'add')}\n<code>@channel1 @channel2 t.me/channel3</code>\n"
+            + ui.comment("публічні канали, можна кілька через пробіл"),
             "ch",
             target_id=target_id,
         )
@@ -765,9 +835,11 @@ class BotApplication:
     async def cb_source_route(self, update, context, uid, args) -> None:
         source_id = self._ids(args)[0]
         targets = await self.s.workspace.list_targets(uid)
-        rows = [[Btn(f"📺 {(t.get('title') or t['channel_ref'])[:36]}", callback_data=f"chsrs:{source_id}:{t['id']}")] for t in targets]
+        rows = [[Btn(f"→ {(t.get('title') or t['channel_ref'])[:36]}", callback_data=f"chsrs:{source_id}:{t['id']}")] for t in targets]
         rows.append(kb.back("ch"))
-        await self._show(update, "Куди публікувати новини з цього джерела?", kb.markup(rows))
+        await self._show(
+            update, f"{ui.header('sources', 'route')}\n{ui.comment('куди публікувати новини з цього джерела?')}", kb.markup(rows)
+        )
 
     async def cb_source_route_set(self, update, context, uid, args) -> None:
         source_id, target_id = self._ids(args)[:2]
@@ -788,13 +860,14 @@ class BotApplication:
         self._owner_only(uid)
         rows = []
         for user in await self.s.workspace.list_users():
-            icon = "👑" if user["role"] == "owner" else ("🟢" if user["is_active"] else "⚪")
-            label = f"{icon} {user.get('display_name') or user['telegram_user_id']} · {user['telegram_user_id']}"
+            role = "root" if user["role"] == "owner" else ("user" if user["is_active"] else "off ")
+            label = f"[{role}] {user.get('display_name') or user['telegram_user_id']} · {user['telegram_user_id']}"
             rows.append([Btn(label, callback_data=f"ust:{user['telegram_user_id']}" if user["role"] != "owner" else "noop")])
-        rows += [[Btn("➕ Додати користувача", callback_data="usa")], kb.back()]
+        rows += [[Btn("+ useradd", callback_data="usa")], kb.back()]
         await self._show(
             update,
-            "👥 <b>Користувачі</b>\nКожен має власні канали, джерела, налаштування і ліміти. Натисни користувача, щоб увімкнути/вимкнути.",
+            f"{ui.header('users')}\n"
+            + ui.comment("у кожного власні канали, джерела, налаштування й ліміти; натисни, щоб увімкнути/вимкнути"),
             kb.markup(rows),
         )
 
@@ -804,7 +877,7 @@ class BotApplication:
             update,
             context,
             "user_add",
-            "Надішли Telegram ID і (за бажанням) ім’я: <code>123456789 Олена</code>.\nID користувач дізнається командою /id у цьому боті.",
+            f"{ui.header('useradd')}\n<code>123456789 Олена</code>\n" + ui.comment("ID користувач дізнається командою /id у цьому боті"),
             "us",
         )
 
@@ -818,6 +891,10 @@ class BotApplication:
         await self.cb_users(update, context, uid, [])
 
     # ---- text & image input -------------------------------------------------------------------------------------------
+    @staticmethod
+    async def _reply(message, text: str, markup=None) -> None:
+        await message.reply_text(text, parse_mode="HTML", reply_markup=markup, link_preview_options=NO_PREVIEW)
+
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         state = context.user_data.get("await")
         if not state:
@@ -831,17 +908,17 @@ class BotApplication:
         try:
             if kind == "edit_text":
                 await self.s.actions.edit_text(uid, state["post_id"], message.text_html)
-                await message.reply_text("✅ Текст оновлено в картці. Правка збережена як приклад стилю для AI.")
+                await self._reply(message, ui.ok("текст оновлено в картці") + "\n" + ui.comment("правка збережена як приклад стилю для AI"))
             elif kind == "schedule":
                 when = _parse_local_datetime(text, self.s.settings.tz, utc_now())
                 if when is None:
-                    await message.reply_text("Не розпізнав час. Приклад: 18:30 або 25.12 18:30")
+                    await self._reply(message, ui.err("не розпізнав час") + "\n<code>18:30 · 25.12 18:30 · 25.12.2026 18:30</code>")
                     return
                 result = await self.s.actions.schedule(uid, state["post_id"], when)
-                await message.reply_text(f"📅 Заплановано на {result.astimezone(self.s.settings.tz):%d.%m %H:%M}")
+                await self._reply(message, ui.ok(f"scheduled → {result.astimezone(self.s.settings.tz):%d.%m %H:%M}"))
             elif kind == "reject":
                 await self.s.actions.reject(uid, state["post_id"], "custom", text)
-                await message.reply_text("✅ Відхилено. AI врахує причину.")
+                await self._reply(message, ui.ok("відхилено, AI врахує причину"))
             elif kind == "prompt":
                 key = {
                     "topic": "channel_topic",
@@ -850,23 +927,23 @@ class BotApplication:
                     "image": "image_prompt_custom",
                 }[state["key"]]
                 await self.s.workspace.set_setting(uid, key, "" if text == "-" else text)
-                await message.reply_text("✅ Збережено.", reply_markup=kb.markup([kb.back("ai", "🧠 До налаштувань AI")]))
+                await self._reply(message, ui.ok("збережено"), kb.markup([kb.back("ai", "‹ config/ai")]))
             elif kind == "api_key":
                 try:
                     await message.delete()
                 except BadRequest:
                     pass
                 await self.s.ai.set_workspace_key(uid, text)
-                await self.s.cards.notify(uid, "✅ Ключ перевірено і збережено (зашифровано).", kb.markup([kb.back("ext")]))
+                await self.s.cards.notify(
+                    uid, ui.ok("ключ перевірено і збережено (зашифровано)"), kb.markup([kb.back("ext", "‹ config/external")])
+                )
             elif kind == "target_add":
                 ref, _, title = text.partition(" ")
                 await self.s.workspace.add_target(uid, ref, title)
-                await message.reply_text("✅ Канал додано.", reply_markup=kb.markup([kb.back("ch", "📺 До каналів")]))
+                await self._reply(message, ui.ok("канал додано"), kb.markup([kb.back("ch", "‹ channels")]))
             elif kind == "signature":
                 await self.s.workspace.update_target(uid, state["target_id"], signature_html="" if text == "-" else message.text_html)
-                await message.reply_text(
-                    "✅ Підпис збережено.", reply_markup=kb.markup([kb.back(f"cht:{state['target_id']}", "📺 До каналу")])
-                )
+                await self._reply(message, ui.ok("підпис збережено"), kb.markup([kb.back(f"cht:{state['target_id']}", "‹ channel")]))
             elif kind == "source_add":
                 added, errors = [], []
                 for item in re.split(r"[\s,]+", text):
@@ -878,22 +955,22 @@ class BotApplication:
                         errors.append(f"{item}: {exc}")
                 if added:
                     self.s.sources_changed()
-                reply = (f"✅ Додано: {', '.join('@' + a for a in added)}" if added else "Нічого не додано") + (
-                    "\n⚠️ " + "\n".join(errors[:5]) if errors else ""
-                )
-                await message.reply_text(reply, reply_markup=kb.markup([kb.back("ch", "📺 До каналів")]))
+                reply = ui.ok("added " + ", ".join("@" + a for a in added)) if added else ui.err("нічого не додано")
+                if errors:
+                    reply += "\n<pre>" + ui.esc("\n".join(errors[:5])) + "</pre>"
+                await self._reply(message, reply, kb.markup([kb.back("ch", "‹ channels")]))
             elif kind == "user_add":
                 self._owner_only(uid)
                 raw_id, _, name = text.partition(" ")
                 if not raw_id.isdigit():
-                    await message.reply_text("Потрібен числовий Telegram ID.")
+                    await self._reply(message, ui.err("потрібен числовий Telegram ID"))
                     return
                 await self.s.workspace.add_user(int(raw_id), name)
-                await message.reply_text("✅ Користувача додано.", reply_markup=kb.markup([kb.back("us", "👥 До користувачів")]))
+                await self._reply(message, ui.ok("користувача додано"), kb.markup([kb.back("us", "‹ users")]))
             else:
                 return
         except (ActionError, ValueError, KeyError) as exc:
-            await message.reply_text(f"⚠️ {exc}")
+            await self._reply(message, ui.err(str(exc)))
             return
         context.user_data.pop("await", None)
 
@@ -909,21 +986,21 @@ class BotApplication:
         if tg_file is None:
             return
         if tg_file.file_size and tg_file.file_size > 8 * 1024 * 1024:
-            await message.reply_text("Файл завеликий (макс. 8 МБ).")
+            await self._reply(message, ui.err("файл завеликий (макс. 8 МБ)"))
             return
         data = bytes(await (await tg_file.get_file()).download_as_bytearray())
         try:
             await imaging.validate(data)
         except imaging.ImageError as exc:
-            await message.reply_text(f"⚠️ {exc}")
+            await self._reply(message, ui.err(str(exc)))
             return
         if state["kind"] == "logo":
             await self.s.workspace.set_setting(uid, "brand_logo_b64", base64.b64encode(data).decode("ascii"))
-            await message.reply_text("✅ Логотип збережено.", reply_markup=kb.markup([kb.back("ai", "🧠 До налаштувань AI")]))
+            await self._reply(message, ui.ok("логотип збережено"), kb.markup([kb.back("ai", "‹ config/ai")]))
         else:
             template_id = await self.s.feedback.add_template(uid, getattr(tg_file, "file_name", None) or "Template", data)
             await self.s.workspace.set_setting(uid, "selected_template_id", str(template_id))
-            await message.reply_text("✅ Шаблон додано і вибрано.", reply_markup=kb.markup([kb.back("tpl", "🧩 До шаблонів")]))
+            await self._reply(message, ui.ok("шаблон додано і вибрано"), kb.markup([kb.back("tpl", "‹ templates")]))
         context.user_data.pop("await", None)
 
 

@@ -211,6 +211,6 @@ class PostActions:
         if not outcome.ok:
             await self.cards.notify(
                 user_id,
-                f"🔴 <b>Пост #{outcome.post_id} не опубліковано</b>\n<code>{html.escape(outcome.error[:600])}</code>\n\n"
-                "Перевір, що бот і Premium-акаунт — адміни каналу з правом публікації.",
+                f"<code>[ERR!] publish post#{outcome.post_id} failed</code>\n<pre>{html.escape(outcome.error[:600])}</pre>"
+                "<i>// перевір, що бот і Premium-акаунт — адміни каналу з правом публікації</i>",
             )

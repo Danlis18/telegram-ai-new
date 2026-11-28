@@ -16,7 +16,7 @@ from datetime import datetime
 from telegram import Bot, InlineKeyboardMarkup, LinkPreviewOptions, Message
 from telegram.error import BadRequest, TelegramError
 
-from app.bot import keyboards
+from app.bot import keyboards, ui
 from app.core.config import Settings
 from app.core.text import plain_multiline, truncate_html_caption, utf16_len
 from app.core.timeutil import from_db
@@ -50,18 +50,19 @@ class CardService:
         status = post.get("status")
         source = str(post.get("source") or "")
         source_label = source if source.startswith("web:") else f"@{source}"
-        header = {
-            READY: "✅ <b>Готово до публікації</b>",
-            SCHEDULED: f"🕒 <b>Заплановано на {self._local(post.get('scheduled_at'))}</b>",
-            FAILED: "🔴 <b>Публікація не вдалася</b>",
-            PUBLISHED: f"📤 <b>Опубліковано {self._local(post.get('published_at'))}</b>",
-        }.get(status, f"• {html.escape(str(status))}")
-        meta = f"#{post['id']} · 🧠 {int(post.get('score') or 0)}% · 📡 {html.escape(source_label)}"
-        if target:
-            meta += f" → 📺 {html.escape(str(target.get('title') or target['channel_ref']))}"
-        lines = [header, meta]
+        status_line = {
+            READY: ui.tag("ready"),
+            SCHEDULED: f"{ui.tag('plan')} <code>{self._local(post.get('scheduled_at'))}</code>",
+            FAILED: ui.tag("error"),
+            PUBLISHED: f"{ui.tag('sent')} <code>{self._local(post.get('published_at'))}</code>",
+        }.get(status, ui.tag(str(status)))
+        target_label = str(target.get("title") or target["channel_ref"]) if target else "—"
+        lines = [
+            f"{status_line} <code>post#{post['id']}</code> <code>ai:{int(post.get('score') or 0)}%</code>",
+            f"<code>{html.escape(source_label)} → {html.escape(target_label)}</code>",
+        ]
         if status == FAILED and post.get("last_error"):
-            lines.append(f"<code>{html.escape(str(post['last_error'])[:300])}</code>")
+            lines.append(f"<pre>{html.escape(str(post['last_error'])[:300])}</pre>")
         text = "\n".join(lines) + "\n\n" + normalize_post_html(post.get("rewritten_text") or "")
         has_photo = any(m["media_type"] == "photo" for m in media)
         has_edited = any(m.get("edited_file_id") for m in media)

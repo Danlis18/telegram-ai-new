@@ -68,7 +68,7 @@
     state.settings = state.boot.settings;
     const { stats, system, workspace, brand } = state.boot;
     document.title = brand;
-    $("#brandName").textContent = brand;
+    $("#brandName").textContent = brand.toLowerCase().replace(/[^a-z0-9а-яіїєґ]+/gi, "_").replace(/^_|_$/g, "");
     $("#sReady").textContent = stats.ready || 0;
     $("#sScheduled").textContent = stats.scheduled || 0;
     $("#sPublished").textContent = stats.published || 0;
@@ -80,7 +80,7 @@
     badge.classList.toggle("hidden", !stats.ready);
     const pill = $("#statusPill");
     const level = !system.healthy ? "bad" : system.reader_online ? "ok" : "warn";
-    pill.innerHTML = `<i class="dot ${level}"></i><span>${level === "ok" ? "Працює" : level === "warn" ? "Reader офлайн" : "Є проблеми"}</span>`;
+    pill.innerHTML = `<i class="dot ${level}"></i><span>${level === "ok" ? "online" : level === "warn" ? "reader offline" : "degraded"}</span>`;
   }
 
   async function loadHome() {
@@ -109,10 +109,8 @@
     state.posts[post.id] = post;
     const media = post.media[0];
     const thumb = media && media.type === "photo" ? `<img src="${esc(media.url)}" alt="" loading="lazy">` : `<div class="thumb">${media ? "▶" : "✎"}</div>`;
-    const when = post.status === "scheduled" ? `<span class="tag">🕒 ${fmtTime(post.scheduled_at)}</span>` : "";
-    const err = post.status === "failed" ? `<span class="tag err">помилка</span>` : "";
     return `<button class="post" data-action="open-post" data-id="${post.id}">${thumb}<div class="body">
-      <div class="meta"><span>${post.score}%</span><span>${esc(post.source)}</span>${post.target ? `<span>→ ${esc(post.target.title)}</span>` : ""}${when}${err}</div>
+      <div class="meta">${statusTag(post)}<span class="score">${post.score}%</span><span>${esc(post.source)}</span>${post.target ? `<span>→ ${esc(post.target.title)}</span>` : ""}</div>
       <div class="excerpt">${esc(post.text_plain)}</div></div></button>`;
   }
 
@@ -133,7 +131,19 @@
     }
   }
 
-  function openSheet(html) {
+  function statusTag(post) {
+    const tags = {
+      ready: ["ok", "ready"],
+      scheduled: ["plan", `plan ${fmtTime(post.scheduled_at)}`],
+      failed: ["err", "error"],
+      published: ["ok", "sent"],
+    };
+    const [kind, label] = tags[post.status] || ["", post.status];
+    return `<span class="tag ${kind}">${esc(label)}</span>`;
+  }
+
+  function openSheet(html, title = "auto_posting.sh") {
+    $("#sheetTitle").dataset.title = title;
     $("#sheetContent").innerHTML = html;
     $("#sheet").classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -156,30 +166,29 @@
     const hasEdited = post.media.some((m) => m.edited);
     const targets = state.channels?.targets || [];
     const buttons = [];
+    const btn = (action, label, cls = "") => `<button class="btn ${cls}" data-action="${action}">${label}</button>`;
     if (post.status === "ready") {
-      buttons.push(`<button class="btn primary" data-action="publish">🚀 Опублікувати</button>`, `<button class="btn" data-action="enqueue">🕒 У чергу</button>`);
+      buttons.push(btn("publish", "▶ Опублікувати", "primary"), btn("enqueue", "⏱ У чергу"));
     } else if (post.status === "scheduled") {
-      buttons.push(`<button class="btn primary" data-action="publish">🚀 Зараз</button>`, `<button class="btn" data-action="unschedule">↩️ Зняти з плану</button>`);
+      buttons.push(btn("publish", "▶ Зараз", "primary"), btn("unschedule", "↶ Зняти з плану"));
     } else if (post.status === "failed") {
-      buttons.push(`<button class="btn primary wide" data-action="publish">🔁 Повторити</button>`);
+      buttons.push(btn("publish", "↻ Повторити", "primary wide"));
     }
     if (editable) {
-      buttons.push(`<button class="btn" data-action="schedule">📅 Запланувати</button>`, `<button class="btn" data-action="edit">✏️ Текст</button>`,
-        `<button class="btn" data-action="regenerate">🔄 Інший варіант</button>`, `<button class="btn" data-action="source-text">👁 Джерело</button>`);
-      if (hasPhoto) buttons.push(`<button class="btn" data-action="clean-photos">🖼 Почистити фото</button>`);
-      if (hasEdited) buttons.push(`<button class="btn" data-action="restore-photos">↩️ Оригінал фото</button>`);
-      if (targets.length > 1) buttons.push(`<button class="btn" data-action="choose-target">📺 Канал</button>`);
-      buttons.push(`<button class="btn danger" data-action="reject">✖️ Відхилити</button>`);
+      buttons.push(btn("schedule", "◷ Запланувати"), btn("edit", "✎ Текст"), btn("regenerate", "⟳ Інший варіант"), btn("source-text", "⌕ Джерело"));
+      if (hasPhoto) buttons.push(btn("clean-photos", "◐ Почистити фото"));
+      if (hasEdited) buttons.push(btn("restore-photos", "↶ Оригінал фото"));
+      if (targets.length > 1) buttons.push(btn("choose-target", "⇄ Канал"));
+      buttons.push(btn("reject", "✕ Відхилити", "danger"));
     }
     openSheet(`
       ${media ? `<div class="media-strip">${media}</div>` : ""}
-      <div class="meta"><span>#${post.id}</span><span>🧠 ${post.score}%</span><span>${esc(post.source)}</span>
-        ${post.target ? `<span>→ 📺 ${esc(post.target.title)}</span>` : ""}
-        ${post.scheduled_at && post.status === "scheduled" ? `<span>🕒 ${fmtTime(post.scheduled_at)}</span>` : ""}
-        ${post.published_at ? `<span>📤 ${fmtTime(post.published_at)}</span>` : ""}</div>
+      <div class="meta">${statusTag(post)}<span>#${post.id}</span><span class="score">ai ${post.score}%</span><span>${esc(post.source)}</span>
+        ${post.target ? `<span>→ ${esc(post.target.title)}</span>` : ""}
+        ${post.published_at ? `<span>sent ${fmtTime(post.published_at)}</span>` : ""}</div>
       ${post.last_error && post.status === "failed" ? `<div class="error">${esc(post.last_error)}</div>` : ""}
       <div class="post-text">${post.text_html}</div>
-      <div class="btn-grid" data-post="${post.id}">${buttons.join("")}</div>`);
+      <div class="btn-grid" data-post="${post.id}">${buttons.join("")}</div>`, `post_${post.id}.log`);
   }
 
   async function openPost(id) {
@@ -264,12 +273,12 @@
   }
 
   function rejectDialog(post) {
-    const reasons = [["stale", "🕒 Неактуальна"], ["weak", "😐 Слабка"], ["duplicate", "🔁 Повтор"], ["topic", "🎯 Не та тема"], ["bad_source", "📡 Слабке джерело"]];
+    const reasons = [["stale", "◷ Неактуальна"], ["weak", "▽ Слабка"], ["duplicate", "⧉ Повтор"], ["topic", "⌖ Не та тема"], ["bad_source", "⚠ Слабке джерело"]];
     openSheet(`<h3>Чому відхиляємо #${post.id}?</h3><small>Причина навчає AI і запускає пошук заміни.</small>
       <div class="choice">${reasons.map(([code, label]) => `<button class="btn" data-action="reject-save" data-id="${post.id}" data-reason="${code}">${label}</button>`).join("")}
       <textarea id="rejectCustom" placeholder="Або напиши свою причину"></textarea>
       <button class="btn" data-action="reject-save" data-id="${post.id}" data-reason="custom">Відхилити зі своєю причиною</button>
-      <button class="btn" data-action="reject-save" data-id="${post.id}" data-reason="skip">⏭ Просто пропустити</button>
+      <button class="btn" data-action="reject-save" data-id="${post.id}" data-reason="skip">» Просто пропустити</button>
       <button class="btn" data-action="back-to-post" data-id="${post.id}">Назад</button></div>`);
   }
 
@@ -289,13 +298,14 @@
       return;
     }
     const { targets, sources } = state.channels;
-    $("#targetsList").innerHTML = targets.length ? targets.map((t) => `<div class="channel">
-        <div class="head"><div><b>${t.is_default ? "⭐ " : ""}${esc(t.title)}</b><small>${esc(t.channel_ref)} · ${t.source_count} джерел</small></div></div>
-        <small>${t.signature_html ? `Підпис: ${t.signature_html}` : "Без підпису"}</small>
+    $("#targetsList").innerHTML = targets.length ? targets.map((t) => `<div class="channel ${t.is_default ? "default" : ""}">
+        <div class="head"><div><b>${esc(t.title)}</b> ${t.is_default ? '<span class="tag ok">default</span>' : ""}
+          <small>${esc(t.channel_ref)} · ${t.source_count} src</small></div></div>
+        <div class="sig">${t.signature_html ? `— ${t.signature_html}` : "— без підпису"}</div>
         <div class="actions">
-          <button data-action="signature" data-id="${t.id}">✍️ Підпис</button>
-          ${t.is_default ? "" : `<button data-action="target-default" data-id="${t.id}">⭐ Основний</button>`}
-          <button class="danger" data-action="target-delete" data-id="${t.id}">Видалити</button>
+          <button data-action="signature" data-id="${t.id}">підпис</button>
+          ${t.is_default ? "" : `<button data-action="target-default" data-id="${t.id}">default</button>`}
+          <button class="danger" data-action="target-delete" data-id="${t.id}">rm</button>
         </div></div>`).join("")
       : '<div class="empty">Додай канал, у який публікувати. Бот (і Premium-акаунт) мають бути його адмінами.</div>';
     const options = (selected) => targets.map((t) => `<option value="${t.id}" ${t.id === selected ? "selected" : ""}>${esc(t.title)}</option>`).join("");
@@ -552,6 +562,10 @@
 
   if (tg) {
     tg.ready();
+    // Match Telegram's own chrome to the terminal palette.
+    tg.setHeaderColor?.("#040806");
+    tg.setBackgroundColor?.("#040806");
+    tg.setBottomBarColor?.("#040806");
     tg.expand();
     tg.BackButton?.onClick?.(() => ($("#sheet").classList.contains("hidden") ? show("home") : closeSheet()));
   }

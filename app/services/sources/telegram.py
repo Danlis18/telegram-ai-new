@@ -193,8 +193,8 @@ class TelegramReader:
         await self.workspace.set_global("reader_status", status)
         await self.workspace.set_global("reader_error", f"{name}: {str(exc)[:900]}")
         await self.notify_owner(
-            f"🔴 <b>Reader OFFLINE</b>: <b>{html.escape(status)}</b>\n{html.escape(hint)}\n\n"
-            "Бот і Mini App працюють; збір з Telegram-каналів зупинено до заміни session."
+            f"<code>[ERR!] reader offline :: {html.escape(status)}</code>\n<pre>{html.escape(hint)}</pre>"
+            "<i>// бот і Mini App працюють; збір з Telegram-каналів зупинено до заміни session</i>"
         )
 
     # ---- sources -------------------------------------------------------------------------------

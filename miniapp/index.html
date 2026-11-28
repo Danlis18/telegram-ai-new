@@ -10,8 +10,8 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">◆</span><span id="brandName">Auto Posting</span></div>
-    <button id="statusPill" class="pill" type="button" data-nav="settings"><i class="dot"></i><span>Підключення…</span></button>
+    <div class="brand"><span class="brand-mark">&gt;_</span><span><span class="path">~/</span><span id="brandName">auto_posting</span><span class="cursor"></span></span></div>
+    <button id="statusPill" class="pill" type="button" data-nav="settings"><i class="dot"></i><span>connecting</span></button>
   </header>
 
   <main>
@@ -29,8 +29,9 @@
       </div>
       <div class="section-head"><h2>Готові до публікації</h2><button class="link" data-nav="queue" data-tab="ready">Усі</button></div>
       <div id="homeQueue" class="list"></div>
-      <div class="section-head"><h2>За 7 днів</h2></div>
-      <div id="analytics" class="card chart"></div>
+      <div class="section-head"><h2>Активність · 7 днів</h2></div>
+      <div class="card"><div id="analytics" class="chart"></div>
+        <div class="legend"><span><i class="all"></i>отримано</span><span><i></i>опубліковано</span></div></div>
     </section>
 
     <section class="screen" data-screen="queue">
@@ -85,15 +86,15 @@
   </main>
 
   <nav class="tabbar">
-    <button data-nav="home" class="active"><span>⌂</span>Огляд</button>
-    <button data-nav="queue"><span>☰</span>Черга<i id="queueBadge" class="badge hidden"></i></button>
-    <button data-nav="channels"><span>⇄</span>Канали</button>
-    <button data-nav="settings"><span>⚙</span>Налаштування</button>
+    <button data-nav="home" class="active"><span>⌂</span>огляд</button>
+    <button data-nav="queue"><span>≡</span>черга<i id="queueBadge" class="badge hidden"></i></button>
+    <button data-nav="channels"><span>⇄</span>канали</button>
+    <button data-nav="settings"><span>⚙</span>config</button>
   </nav>
 
   <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
     <div class="sheet-backdrop" data-action="close-sheet"></div>
-    <div class="sheet-body"><div class="handle"></div><div id="sheetContent"></div></div>
+    <div class="sheet-body"><div class="handle" id="sheetTitle" data-title="post.log"></div><div id="sheetContent"></div></div>
   </div>
   <div id="toast" class="toast hidden" role="status"></div>
 </body>
