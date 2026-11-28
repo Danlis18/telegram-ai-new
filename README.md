@@ -1,139 +1,90 @@
-# Auto Posting · SPORTS NEWS
+# Auto Posting
 
-Production Telegram sports-news platform for Railway.
+Багатокористувацька платформа для Telegram-каналів новин: збирає пости з Telegram-каналів і RSS,
+відсіює рекламу та повтори, переписує їх через AI українською, дає модерувати в боті або Mini App
+і публікує в канали (через Premium-акаунт із кастомними emoji або через бота).
 
-One codebase powers two control surfaces:
+Кожен користувач (workspace) має власні канали, джерела, ліміти, промпти, підпис постів і, за бажанням, власний ключ OpenAI.
 
-- **Telegram admin bot** — fast moderation, editing, scheduling and publishing.
-- **Telegram Mini App** — mobile-first workspace for queue, channels, routing, quotas, AI and system status.
-
-## Production flow
+## Як працює
 
 ```text
-Telegram sources ─┐
-                  ├─> filtering / dedupe / ranking ─> AI rewrite ─> media pipeline ─> moderation queue
-Web sport feeds ──┘                                                        │
-                                                                            ├─> manual publish
-Daily fixtures -------------------------------------------------------------└─> automatic publish
+Telegram-джерела ──┐   фільтри без AI:                 AI-редактор            картка в боті / Mini App
+RSS-стрічки ───────┼─> ліміти · реклама · гео ·  ───>  (1 запит, JSON) ──>  🚀 зараз · 🕒 у чергу · 📅 план
+Щоденні матчі ─────┘   точні й схожі повтори                                         │
+                                                                                     ▼
+                                     PublishingService: атомарне «захоплення» поста → Premium → фолбек на бота
+                                     PublishScheduler: прокидається рівно до наступної публікації
 ```
 
-Final publication prefers the configured **Premium Telegram user account** so custom emoji are preserved. If that account cannot write to a specific target, the system can fall back to the Bot API instead of losing the post.
+* **Дешеві перевірки йдуть першими.** Ліміти, реклама, гео-фільтр, точні й схожі повтори (той самий сюжет з різних каналів)
+  відсіюються до будь-якого запиту в AI. Історія відхилень редактора передається в той самий запит, а не окремим.
+* **Медіа завантажується один раз** на повідомлення-джерело, навіть якщо канал читають кілька workspace.
+* **Публікація ідемпотентна.** Пост атомарно переходить у `publishing`, тому подвійне натискання чи ретрай не дублює пост у каналі.
+  Тимчасові помилки повторюються з backoff, постійні дають статус `failed` з людським поясненням.
+* **«У чергу»** ставить пост у найближчий вільний слот з урахуванням інтервалу між постами, без серій публікацій підряд.
 
-## Runtime architecture
+## Структура
 
-The Railway container starts only:
+```text
+app/
+  __main__.py              точка входу: python -m app
+  runtime.py               складання сервісів і життєвий цикл (старт, супервізія воркерів, зупинка за SIGTERM)
+  core/                    конфіг, безпека (шифрування, підписи, Telegram initData), HTML-утиліти, health
+  db/                      одне з'єднання SQLite (WAL), версіоновані міграції, репозиторії
+  services/
+    pipeline.py            кандидат → готовий пост
+    actions.py             дії над постом, спільні для бота і Mini App
+    policy.py              фільтри, дедуплікація, ліміти
+    ai/                    OpenAI на рівні workspace, редактор тексту, обробка фото
+    publishing/            рендер, відправники (Premium / Bot API), сервіс і планувальник
+    sources/               Telegram reader, RSS discovery, щоденні матчі
+  bot/                     Telegram-бот: картки постів, клавіатури, обробники
+  api/                     FastAPI для Mini App
+miniapp/                   index.html · app.css · app.js (без збірки, тема Telegram)
+tests/                     pytest: міграції, політики, публікація, API
+scripts/quality_check.py   архітектурні перевірки (заборона monkey-patching, бренду, артефактів)
+```
+
+Правило архітектури: **жодних runtime-латок**. Сервіси створюються один раз у `runtime.py` і передаються явно.
+CI це перевіряє (`scripts/quality_check.py`).
+
+## Запуск
 
 ```bash
-python -m app.safe_entrypoint
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env   # заповни TELEGRAM_BOT_TOKEN, ADMIN_USER_ID, APP_SECRET, OPENAI_API_KEY
+python -m app
 ```
 
-`safe_entrypoint.py` is intentionally tiny. Production startup lives in `app/runtime_bootstrap.py` and follows one deterministic sequence:
+Перевірки, які запускає CI:
 
-1. persistent storage + backups
-2. SOCKS5 preflight
-3. workspace-aware OpenAI routing
-4. editorial / Ukrainian / Premium emoji policies
-5. album + media runtime
-6. source and channel routing
-7. Premium publisher initialization
-8. Mini App API/server
-9. match + web discovery workers
-10. Telegram reader + admin bot
+```bash
+ruff check . && ruff format --check .
+python scripts/quality_check.py
+pytest -q
+```
 
-This keeps startup easy to audit without changing the proven feature modules.
+## Railway
 
-## Important modules
+* Підключи Volume з точкою монтування `/data`. База лежить у `/data/autoposting.db`, знімок оновлюється кожні 30 хв у `/data/backups/`.
+  База попереднього релізу підхоплюється автоматично: файл перейменовується і мігрує.
+* Обов'язкові змінні: `TELEGRAM_BOT_TOKEN`, `ADMIN_USER_ID`, `APP_SECRET`.
+  Для збору з Telegram потрібна сесія reader. Для AI потрібен `OPENAI_API_KEY` або власні ключі workspace.
+* `APP_SECRET` шифрує збережені ключі OpenAI і підписує посилання на медіа.
+  Ключі, збережені раніше, перешифровуються автоматично при першому старті.
+* Start command: `python -m app` (вже вказано в Dockerfile).
 
-| Area | Module |
+## Налаштування workspace
+
+| Що | Де |
 | --- | --- |
-| Production bootstrap | `app/runtime_bootstrap.py` |
-| Telegram reader | `app/main.py` |
-| Admin bot | `app/admin_bot.py` |
-| AI text + image processing | `app/ai_editor.py` |
-| Persistent data | `app/database.py`, `app/persistence_runtime.py` |
-| Multi-user workspaces | `app/tenant.py`, `app/multiuser_ui.py` |
-| Channel/source routing | `app/channel_workspace.py` |
-| Premium publishing | `app/user_publisher.py` |
-| Premium emoji | `app/premium_emoji_support.py`, `app/premium_emoji_registry.py` |
-| Telegram source catalog + policy | `app/source_whitelist.py` |
-| Web discovery | `app/web_news_ingest.py` |
-| Daily top matches | `app/match_schedule.py` |
-| Editorial guardrails | `app/editorial_policy_runtime.py`, `app/ukrainian_output_runtime.py` |
-| Mini App backend | `app/miniapp_server.py` |
-| Mini App frontend | `miniapp/index.html`, `miniapp/app.css`, `miniapp/app.js` |
+| Канали публікації, підпис поста, джерела та маршрути «джерело → канал» | Бот «📺 Канали» / Mini App «Канали» |
+| Автопублікація, автообробка фото, пауза збору, пости без медіа | «⚙️ Автоматизація» / «Налаштування» |
+| Ліміти постів за період і інтервал між постами (він же крок черги) | «⏱ Ліміти» |
+| Тематика каналу, правила тексту/emoji/фото, логотип, PNG-шаблони | «🧠 AI і фото» |
+| Web-новини (RSS), щоденні топ-матчі, власний OpenAI-ключ | «🌐 Зовнішні джерела» |
+| Користувачі (лише власник) | «👥 Користувачі» |
 
-## Mini App
-
-Frontend production assets are intentionally consolidated into three files:
-
-```text
-miniapp/
-├── index.html
-├── app.css
-└── app.js
-```
-
-The former UI fragments were bundled in their original order so behavior stays the same while deployment, caching and maintenance become much simpler.
-
-## Persistent storage
-
-Railway filesystem is ephemeral. Attach a Railway Volume with mount path:
-
-```text
-/data
-```
-
-When `RAILWAY_VOLUME_MOUNT_PATH` is present the app automatically stores SQLite at:
-
-```text
-/data/sports_news.db
-```
-
-The persistence worker also keeps rolling database snapshots on durable storage.
-
-## OpenAI
-
-`OPENAI_API_KEY` is the shared Railway fallback.
-
-Every authorized workspace can also save its own encrypted API key from the Telegram bot or Mini App. AI requests use the workspace key first and fall back to the Railway key when appropriate.
-
-## Editorial baseline
-
-- final post text is Ukrainian, including translated quotes
-- foreign time zones are converted to Europe/Kyiv and the zone label is removed
-- advertising / promo links are filtered
-- Russia-related sports content is hard-blocked
-- web candidates are ranked for freshness and relevance before AI spend
-- generated web creatives are photography-first, typography-free and branded by code
-- existing source photos are preserved as closely as possible during cleanup
-- multi-photo albums are retained and processed together
-
-## Railway checklist
-
-Required in normal production:
-
-- `TELEGRAM_BOT_TOKEN`
-- `ADMIN_USER_ID`
-- `TARGET_CHANNEL`
-- `OPENAI_API_KEY`
-- authorized reader session
-- authorized Premium publisher session
-- SOCKS5 values when proxy mode is enabled
-- Railway Volume mounted at `/data`
-
-Do not commit real API keys, Telegram sessions or proxy credentials.
-
-## Quality gates
-
-Every push to `main` runs `.github/workflows/quality.yml`. The structural check verifies:
-
-- Python syntax for every application module
-- internal `app.*` imports point to real modules
-- Mini App ships only the three production assets
-- Docker/Railway entrypoint contract stays intact
-- session/database/.env runtime artifacts are not committed
-- the approved Telegram source catalog has one source of truth
-
-## Development rule
-
-Prefer small additive changes and verify every production commit on Railway. Do not rewrite working publication, session, persistence or routing logic merely for style. Remove obsolete compatibility code only after the active replacement is wired and deployed.
+Не комітьте `.env`, сесії Telegram і бази даних: CI зупинить такий коміт.

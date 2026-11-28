@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+venv
+tests
+scripts
+legacy_ref
+data
+*.db
+*.session
+.env
+.env.*
+__pycache__
+.pytest_cache
+.ruff_cache
