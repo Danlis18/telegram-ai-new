@@ -1,21 +1,30 @@
-name: Production quality
+name: Quality
 
 on:
   push:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  structural-check:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Validate production structure
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check . && ruff format --check .
+      - name: Architecture guards
         run: python scripts/quality_check.py
+      - name: Tests
+        run: pytest -q
+      - name: Mini App syntax
+        run: node --check miniapp/app.js

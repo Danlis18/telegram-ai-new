@@ -1,4 +1,4 @@
-"""Auto Posting production application package.
+"""Auto Posting: multi-workspace Telegram news platform.
 
-Runtime entrypoint: ``python -m app.safe_entrypoint``.
+Run with ``python -m app``.
 """

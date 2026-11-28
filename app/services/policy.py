@@ -1,0 +1,190 @@
+"""Deterministic editorial rules and posting quotas (no AI involved)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from app.core.timeutil import from_db, utc_now
+from app.db import PostsRepo
+from app.db.workspace import PERIODS, WorkspaceSettings
+
+# ---- content filters ------------------------------------------------------------------
+
+_AD_TAG_RE = re.compile(r"(?i)(#реклама|#промо|#promo|#advertising|#ad\b|#партнер|#sponsored)")
+_URL_RE = re.compile(r"(?i)(https?://\S+|www\.\S+|t\.me/\S+|telegram\.me/\S+)")
+_BOOKMAKER_RE = re.compile(r"(?i)(bet\s*king|бет\s*кінг|беткінг)")
+
+# Russia-related content is never published (applies to every workspace).
+RUSSIA_RE = re.compile(
+    r"(?iu)\b(росі(?:я|ї|єю|ю)|російськ\w*|рф\b|russia\b|russian\w*|москв\w*|россия|российск\w*|"
+    r"russian premier league|zenit|spartak(?: moscow)?|cska(?: moscow)?|lokomotiv(?: moscow)?|dynamo moscow|"
+    r"rubin kazan|akhmat)\b"
+)
+_TZ_LABEL_RE = re.compile(
+    r"(?iu)\s*\(?\s*(?:за\s+)?(?:московським|московским)\s+часом\s*\)?"
+    r"|\s*\(?\s*\b(?:мск|msk|utc(?:[+-]\d{1,2})?|gmt(?:[+-]\d{1,2})?|cet|cest|eet|eest|est|edt|pst|pdt)\b\s*\)?"
+)
+_TOKEN_RE = re.compile(r"[a-zа-яіїєґ0-9]+", re.IGNORECASE)
+_STOP = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "that",
+    "this",
+    "after",
+    "about",
+    "його",
+    "який",
+    "яка",
+    "які",
+    "було",
+    "буде",
+    "проти",
+    "також",
+    "через",
+    "після",
+    "перед",
+    "щодо",
+    "вона",
+    "вони",
+    "свій",
+    "своєї",
+    "свого",
+    "що",
+    "як",
+    "на",
+    "та",
+    "від",
+    "для",
+    "при",
+    "він",
+    "вже",
+    "ще",
+    "але",
+    "або",
+}
+
+
+def sanitize_source(text: str) -> str:
+    cleaned = _BOOKMAKER_RE.sub("", text or "")
+    cleaned = re.sub(r"(?i)\S*betking\S*", "", cleaned)
+    return "\n".join(line.rstrip() for line in cleaned.splitlines()).strip()
+
+
+def advertising_reason(text: str) -> str | None:
+    if _AD_TAG_RE.search(text or ""):
+        return "advertising hashtag"
+    if _URL_RE.search(sanitize_source(text)):
+        return "external link"
+    return None
+
+
+def is_russia_related(text: str) -> bool:
+    return bool(RUSSIA_RE.search(text or ""))
+
+
+def strip_timezone_labels(text: str) -> str:
+    value = _TZ_LABEL_RE.sub("", text or "")
+    return re.sub(r"[ \t]{2,}", " ", value).strip()
+
+
+def tokens(text: str) -> set[str]:
+    words = _TOKEN_RE.findall((text or "").casefold())
+    return {w[:7] for w in words if len(w) >= 4 and w not in _STOP}
+
+
+def dedupe_key(text: str, limit: int = 40) -> str:
+    """Compact, order-independent token signature stored with each candidate."""
+    return " ".join(sorted(tokens(text))[:limit])
+
+
+def similarity(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / max(1, min(len(a), len(b)))
+
+
+def is_near_duplicate(candidate: str, recent_keys: list[str], threshold: float = 0.62) -> bool:
+    """Same story reposted by several channels: compare token overlap with recent candidates."""
+    probe = tokens(candidate)
+    if len(probe) < 5:
+        return False
+    return any(similarity(probe, set(key.split())) >= threshold for key in recent_keys if key)
+
+
+# ---- quotas --------------------------------------------------------------------------------
+
+
+def current_period(tz: ZoneInfo, now: datetime | None = None) -> str | None:
+    hour = (now or utc_now()).astimezone(tz).hour
+    for key, (start, end, _, _) in PERIODS.items():
+        if start <= hour < end:
+            return key
+    return None
+
+
+def period_bounds(period: str, tz: ZoneInfo, now: datetime | None = None) -> tuple[datetime, datetime]:
+    local = (now or utc_now()).astimezone(tz)
+    start_h, end_h, _, _ = PERIODS[period]
+    start = datetime.combine(local.date(), time(start_h), tzinfo=tz)
+    end = (
+        datetime.combine(local.date() + timedelta(days=1), time(0), tzinfo=tz)
+        if end_h == 24
+        else datetime.combine(local.date(), time(end_h), tzinfo=tz)
+    )
+    return start, end
+
+
+@dataclass(frozen=True)
+class QuotaDecision:
+    allowed: bool
+    period: str | None
+    count: int = 0
+    quota: int = 0
+    reason: str = ""
+    wait_minutes: int = 0
+
+
+class QuotaPolicy:
+    def __init__(self, posts: PostsRepo, tz: ZoneInfo) -> None:
+        self.posts = posts
+        self.tz = tz
+
+    async def check(
+        self, user_id: int, ws: WorkspaceSettings, *, check_cooldown: bool = True, now: datetime | None = None
+    ) -> QuotaDecision:
+        now = now or utc_now()
+        period = current_period(self.tz, now)
+        if not period:
+            return QuotaDecision(False, None, reason="night")
+        start, end = period_bounds(period, self.tz, now)
+        quota = ws.quotas[period]
+        count = await self.posts.count_active_between(user_id, start, end)
+        if count >= quota:
+            return QuotaDecision(False, period, count, quota, reason="quota")
+        delay = ws.delays[period]
+        if check_cooldown and delay > 0:
+            last = from_db(await self.posts.last_active_between(user_id, start, end))
+            if last is not None:
+                ready_at = last + timedelta(minutes=delay)
+                if now < ready_at:
+                    wait = int((ready_at - now).total_seconds() // 60) + 1
+                    return QuotaDecision(False, period, count, quota, reason="cooldown", wait_minutes=wait)
+        return QuotaDecision(True, period, count, quota)
+
+    async def overview(self, user_id: int, ws: WorkspaceSettings, now: datetime | None = None) -> dict[str, dict]:
+        result = {}
+        for key, (_, _, label, _) in PERIODS.items():
+            start, end = period_bounds(key, self.tz, now)
+            result[key] = {
+                "label": label,
+                "quota": ws.quotas[key],
+                "delay_minutes": ws.delays[key],
+                "count": await self.posts.count_active_between(user_id, start, end),
+            }
+        return result

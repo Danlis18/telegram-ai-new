@@ -6,8 +6,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from opentele2.td import TDesktop
 from opentele2.api import UseCurrentSession
+from opentele2.td import TDesktop
 
 
 async def convert(source: Path, output: Path) -> None:
@@ -48,7 +48,9 @@ async def convert(source: Path, output: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Convert Telegram Desktop tdata folder or tdata.zip to a Railway-safe Telethon session secret")
+    parser = argparse.ArgumentParser(
+        description="Convert Telegram Desktop tdata folder or tdata.zip to a Railway-safe Telethon session secret"
+    )
     parser.add_argument("source", type=Path, help="Path to Telegram Desktop tdata folder or tdata.zip")
     parser.add_argument("--output", type=Path, default=Path("telegram_reader.session"))
     args = parser.parse_args()

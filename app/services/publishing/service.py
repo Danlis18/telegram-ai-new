@@ -1,0 +1,207 @@
+"""Single publication path for every trigger (button, Mini App, schedule, auto mode, fixtures).
+
+Guarantees:
+* a post is published at most once (atomic ``claim`` before sending);
+* Premium account first, Bot API fallback when the account cannot write to the channel;
+* transient failures are retried with backoff, permanent ones end in ``failed`` with a readable error;
+* "add to queue" places posts into the next free slot per channel instead of publishing in bursts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from telegram.error import NetworkError, RetryAfter, TimedOut
+
+from app.core.config import Settings
+from app.core.timeutil import from_db, to_db, utc_now
+from app.db import PostsRepo, WorkspaceRepo
+from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
+from app.services.policy import current_period
+from app.services.publishing.formatter import render_post
+from app.services.publishing.senders import BotSender, OutgoingMedia, PremiumSender, WriteForbidden
+
+log = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 3
+DEFAULT_SLOT_MINUTES = 30
+
+
+@dataclass
+class PublishOutcome:
+    ok: bool
+    post_id: int
+    via: str = ""
+    target: str = ""
+    error: str = ""
+    already: bool = False
+    retry_at: datetime | None = None
+
+
+Listener = Callable[[int, dict, PublishOutcome], Awaitable[None]]
+
+
+def _transient(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    return isinstance(exc, RetryAfter | TimedOut | NetworkError | ConnectionError | asyncio.TimeoutError) or name in {
+        "FloodWaitError",
+        "ServerError",
+        "RPCError",
+        "TimeoutError",
+    }
+
+
+class PublishingService:
+    def __init__(
+        self, settings: Settings, posts: PostsRepo, workspace: WorkspaceRepo, bot_sender: BotSender, premium: PremiumSender
+    ) -> None:
+        self.settings = settings
+        self.posts = posts
+        self.workspace = workspace
+        self.bot_sender = bot_sender
+        self.premium = premium
+        self.schedule_changed = asyncio.Event()
+        self._listeners: list[Listener] = []
+
+    def subscribe(self, listener: Listener) -> None:
+        self._listeners.append(listener)
+
+    async def _emit(self, user_id: int, post: dict, outcome: PublishOutcome) -> None:
+        for listener in self._listeners:
+            try:
+                await listener(user_id, post, outcome)
+            except Exception:
+                log.exception("Publication listener failed post=%s", post.get("id"))
+
+    # ---- immediate publication -------------------------------------------------------------
+    async def publish(self, user_id: int, post_id: int, *, notify: bool = True) -> PublishOutcome:
+        if not await self.posts.claim(user_id, post_id):
+            row = await self.posts.get(user_id, post_id)
+            if row and row["status"] == PUBLISHED:
+                return PublishOutcome(True, post_id, already=True, via=row.get("published_via") or "")
+            status = row["status"] if row else "missing"
+            return PublishOutcome(False, post_id, error=f"Пост недоступний для публікації (статус: {status})")
+
+        row = await self.posts.get(user_id, post_id)
+        assert row is not None
+        target = await self.workspace.resolve_target(user_id, source=row.get("source"), target_id=row.get("target_id"))
+        if not target:
+            outcome = PublishOutcome(False, post_id, error="Не налаштовано канал публікації")
+            await self.posts.mark_failed(user_id, post_id, outcome.error)
+            await self._emit(user_id, row, outcome) if notify else None
+            return outcome
+
+        ref = str(target["channel_ref"])
+        title = target.get("title") or ref
+        text = render_post(row.get("rewritten_text"), target.get("signature_html"))
+        media = [
+            OutgoingMedia(item["media_type"], item.get("edited_file_id") or item["original_file_id"])
+            for item in await self.posts.media(post_id)
+        ]
+        try:
+            via, message_ids = await self._send(ref, text, media)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:600]}"
+            attempts = int(row.get("publish_attempts") or 1)
+            retry_at = None
+            if _transient(exc) and attempts < MAX_ATTEMPTS:
+                wait = int(getattr(exc, "retry_after", 0) or getattr(exc, "seconds", 0) or 60 * attempts)
+                retry_at = utc_now() + timedelta(seconds=min(max(wait, 30), 900))
+            await self.posts.mark_failed(user_id, post_id, error, retry_at=retry_at)
+            if retry_at:
+                self.schedule_changed.set()
+            log.warning("Publish failed post=%s user=%s retry_at=%s: %s", post_id, user_id, retry_at, error)
+            outcome = PublishOutcome(False, post_id, target=title, error=error, retry_at=retry_at)
+            if notify and not retry_at:
+                await self._emit(user_id, row, outcome)
+            return outcome
+
+        await self.posts.mark_published(user_id, post_id, via=via, target=ref, message_ids=message_ids)
+        log.info("Published post=%s user=%s via=%s target=%s", post_id, user_id, via, ref)
+        outcome = PublishOutcome(True, post_id, via=via, target=title)
+        if notify:
+            await self._emit(user_id, row, outcome)
+        return outcome
+
+    async def _send(self, ref: str, text: str, media: list[OutgoingMedia]) -> tuple[str, list[int]]:
+        if self.premium.online:
+            try:
+                return self.premium.via, await self.premium.send(ref, text, media)
+            except WriteForbidden as exc:
+                log.warning("Premium account cannot write to %s, using bot: %s", ref, exc)
+        return self.bot_sender.via, await self.bot_sender.send(ref, text, media)
+
+    async def send_html(self, user_id: int, html_text: str) -> PublishOutcome:
+        """Publish a standalone generated post (e.g. daily fixtures) to the workspace default channel."""
+        target = await self.workspace.default_target(user_id)
+        if not target:
+            return PublishOutcome(False, 0, error="Не налаштовано канал публікації")
+        text = render_post(html_text, target.get("signature_html"))
+        via, _ = await self._send(str(target["channel_ref"]), text, [])
+        return PublishOutcome(True, 0, via=via, target=target.get("title") or target["channel_ref"])
+
+    # ---- scheduling ------------------------------------------------------------------------------
+    async def schedule(self, user_id: int, post_id: int, when: datetime) -> datetime:
+        if when <= utc_now() + timedelta(seconds=30):
+            raise ValueError("Час публікації має бути в майбутньому")
+        row = await self.posts.get(user_id, post_id)
+        if not row or row["status"] not in (READY, SCHEDULED, FAILED):
+            raise ValueError("Цей пост не можна запланувати")
+        await self.posts.update(user_id, post_id, status=SCHEDULED, scheduled_at=to_db(when), last_error=None)
+        self.schedule_changed.set()
+        return when
+
+    async def unschedule(self, user_id: int, post_id: int) -> None:
+        row = await self.posts.get(user_id, post_id)
+        if row and row["status"] == SCHEDULED:
+            await self.posts.update(user_id, post_id, status=READY, scheduled_at=None)
+            self.schedule_changed.set()
+
+    async def next_slot(self, user_id: int, post: dict, now: datetime | None = None) -> datetime:
+        """Earliest time respecting the workspace's interval between posts in the same channel."""
+        now = now or utc_now()
+        ws = await self.workspace.settings(user_id)
+        period = current_period(self.settings.tz, now)
+        interval = ws.delays.get(period, DEFAULT_SLOT_MINUTES) if period else DEFAULT_SLOT_MINUTES
+        interval = max(interval, 5)
+        target = await self.workspace.resolve_target(user_id, source=post.get("source"), target_id=post.get("target_id"))
+        latest = from_db(await self.posts.latest_slot(user_id, str((target or {}).get("channel_ref") or ""), now - timedelta(hours=12)))
+        slot = max(now, latest + timedelta(minutes=interval)) if latest else now
+        return slot
+
+    async def enqueue(self, user_id: int, post_id: int) -> PublishOutcome | datetime:
+        """Publish now if the channel slot is free, otherwise schedule into the next free slot."""
+        row = await self.posts.get(user_id, post_id)
+        if not row:
+            raise ValueError("Пост не знайдено")
+        slot = await self.next_slot(user_id, row)
+        if slot <= utc_now() + timedelta(seconds=60):
+            return await self.publish(user_id, post_id)
+        return await self.schedule(user_id, post_id, slot)
+
+
+class PublishScheduler:
+    """Sleeps until the next due publication instead of polling the database."""
+
+    def __init__(self, service: PublishingService, posts: PostsRepo) -> None:
+        self.service = service
+        self.posts = posts
+
+    async def run(self) -> None:
+        recovered = await self.posts.recover_interrupted()
+        if recovered:
+            log.warning("Marked %d interrupted publications as failed", recovered)
+        while True:
+            self.service.schedule_changed.clear()
+            for row in await self.posts.due(utc_now()):
+                await self.service.publish(int(row["user_id"]), int(row["id"]))
+            next_at = from_db(await self.posts.next_due_at())
+            timeout = 3600.0 if next_at is None else max(1.0, min(3600.0, (next_at - utc_now()).total_seconds()))
+            try:
+                await asyncio.wait_for(self.service.schedule_changed.wait(), timeout=timeout)
+            except TimeoutError:
+                pass

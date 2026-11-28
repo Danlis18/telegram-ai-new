@@ -1,0 +1,75 @@
+import httpx
+import pytest
+from test_text_and_security import TOKEN, make_init_data
+
+from app.api.server import create_app
+from app.core.config import Settings
+from app.runtime import build_services
+
+OWNER = 1001
+
+
+@pytest.fixture
+async def client(tmp_path, monkeypatch):
+    monkeypatch.delenv("RAILWAY_VOLUME_MOUNT_PATH", raising=False)
+    settings = Settings(telegram_bot_token=TOKEN, admin_user_id=OWNER, database_path=str(tmp_path / "api.db"), app_secret="s")
+    services = await build_services(settings)
+    app = create_app(services)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        yield http, services
+    await services.ai.close()
+    await services.web.close()
+    await services.db.close()
+
+
+def auth(user_id=OWNER):
+    return {"X-Telegram-Init-Data": make_init_data(user_id)}
+
+
+async def test_health_and_static(client):
+    http, _ = client
+    assert (await http.get("/healthz")).json() == {"ok": True}
+    index = await http.get("/miniapp/")
+    assert index.status_code == 200 and "{{v}}" not in index.text and "app.js?v=" in index.text
+    asset = await http.get("/miniapp/app.js")
+    assert "immutable" in asset.headers["cache-control"]
+    assert (await http.get("/miniapp/../app/core/config.py")).status_code == 404
+
+
+async def test_auth_required(client):
+    http, _ = client
+    assert (await http.get("/api/bootstrap")).status_code == 401
+    assert (await http.get("/api/bootstrap", headers=auth(999))).status_code == 403
+
+
+async def test_bootstrap_channels_settings_flow(client):
+    http, services = client
+    boot = (await http.get("/api/bootstrap", headers=auth())).json()
+    assert boot["owner"] and boot["brand"] == "Auto Posting"
+    assert (
+        await http.post("/api/channels/targets", headers=auth(), json={"channel_ref": "@my_channel", "title": "Мій"})
+    ).status_code == 200
+    assert (await http.post("/api/channels/sources", headers=auth(), json={"username": "t.me/news_source"})).status_code == 200
+    assert services.reader.sync_requested.is_set()
+    channels = (await http.get("/api/channels", headers=auth())).json()
+    assert channels["targets"][0]["is_default"] and channels["sources"][0]["username"] == "news_source"
+    bad = await http.post("/api/channels/sources", headers=auth(), json={"username": "+invite"})
+    assert bad.status_code == 400
+
+    patched = await http.patch("/api/settings", headers=auth(), json={"publish_mode": "auto", "quota_day": 5, "channel_topic": "спорт"})
+    assert patched.json()["publish_mode"] == "auto" and patched.json()["quotas"]["day"]["quota"] == 5
+    assert (await http.patch("/api/settings", headers=auth(), json={"openai_api_key_encrypted": "x"})).status_code == 400
+
+
+async def test_post_listing_and_media_signature(client):
+    http, services = client
+    post_id = await services.posts.create(OWNER, source="src", source_message_id=1, original_text="orig", status="ready")
+    await services.posts.update(OWNER, post_id, rewritten_text="<b>Текст</b> <script>")
+    await services.posts.replace_media(post_id, [{"media_type": "photo", "original_file_id": "FILE"}])
+    items = (await http.get("/api/posts?tab=ready", headers=auth())).json()["items"]
+    assert items[0]["text_html"] == "<b>Текст</b> &lt;script&gt;"
+    url = items[0]["media"][0]["url"]
+    tampered = url.replace("uid=1001", "uid=1002")
+    assert (await http.get(tampered)).status_code == 403
+    assert (await http.get(f"/api/posts/{post_id}", headers=auth(5))).status_code == 403

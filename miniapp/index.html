@@ -1,140 +1,100 @@
 <!doctype html>
 <html lang="uk">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
-  <meta name="theme-color" content="#030b1f" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Auto Posting</title>
-  <link rel="stylesheet" href="./app.css?v=7" />
+  <link rel="stylesheet" href="./app.css?v={{v}}">
+  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+  <script src="./app.js?v={{v}}" defer></script>
 </head>
 <body>
-  <div class="ambient ambient-a"></div>
-  <div class="ambient ambient-b"></div>
-  <div class="lux-grid" aria-hidden="true"></div>
-  <div id="app" class="app-shell">
-    <header class="topbar">
-      <div class="brand-lockup">
-        <div class="brand-logo" aria-label="Auto Posting"></div>
-        <div>
-          <div class="brand-title">Auto <span>Posting</span></div>
-          <div class="brand-subtitle">CONTROL CENTER</div>
-        </div>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">◆</span><span id="brandName">Auto Posting</span></div>
+    <button id="statusPill" class="pill" type="button" data-nav="settings"><i class="dot"></i><span>Підключення…</span></button>
+  </header>
+
+  <main>
+    <section class="screen active" data-screen="home">
+      <div class="grid stats">
+        <button class="stat" data-nav="queue" data-tab="ready"><b id="sReady">0</b><span>Готові</span></button>
+        <button class="stat" data-nav="queue" data-tab="scheduled"><b id="sScheduled">0</b><span>У плані</span></button>
+        <div class="stat"><b id="sPublished">0</b><span>Опубліковано</span></div>
+        <button class="stat warn hidden" id="sFailedBox" data-nav="queue" data-tab="failed"><b id="sFailed">0</b><span>Помилки</span></button>
       </div>
-      <button id="systemPill" class="status-pill" type="button"><i class="status-dot"></i><span>Підключення…</span></button>
-    </header>
+      <div id="onboarding" class="card notice hidden">
+        <b>Почни з каналів</b>
+        <p>Додай канал публікації та джерела новин — і готові пости почнуть з’являтися тут.</p>
+        <button class="btn primary" data-nav="channels">Налаштувати канали</button>
+      </div>
+      <div class="section-head"><h2>Готові до публікації</h2><button class="link" data-nav="queue" data-tab="ready">Усі</button></div>
+      <div id="homeQueue" class="list"></div>
+      <div class="section-head"><h2>За 7 днів</h2></div>
+      <div id="analytics" class="card chart"></div>
+    </section>
 
-    <main class="main-view">
-      <section id="screen-home" class="screen active" data-screen="home">
-        <div class="hero-card panel lux-hero">
-          <div class="hero-copy">
-            <span class="eyebrow">AUTO POSTING SYSTEM</span>
-            <h1 id="helloTitle">Контент під повним контролем</h1>
-            <p id="helloText">Черга, канали, AI та публікація — в одному робочому просторі.</p>
-            <div class="hero-live"><i></i><span>LIVE WORKSPACE</span></div>
-          </div>
-          <div class="hero-orbit"><div class="hero-logo"></div></div>
-        </div>
+    <section class="screen" data-screen="queue">
+      <div class="tabs" id="queueTabs">
+        <button data-tab="ready" class="active">Готові</button>
+        <button data-tab="scheduled">План</button>
+        <button data-tab="failed">Помилки</button>
+        <button data-tab="archive">Архів</button>
+      </div>
+      <div id="queueList" class="list"></div>
+    </section>
 
-        <div class="section-head"><h2>Сьогодні</h2><span id="todayLabel" class="muted"></span></div>
-        <div class="metric-grid lux-metrics">
-          <button class="metric-card panel" data-go="posts"><div class="metric-icon cyan">✓</div><div class="metric-value" id="mReady">0</div><div class="metric-label">На публікацію</div></button>
-          <button class="metric-card panel" data-go="posts" data-tab="scheduled"><div class="metric-icon violet">◷</div><div class="metric-value" id="mScheduled">0</div><div class="metric-label">Заплановано</div></button>
-          <div class="metric-card panel"><div class="metric-icon blue">↗</div><div class="metric-value" id="mPublished">0</div><div class="metric-label">Опубліковано</div></div>
-          <div class="metric-card panel"><div class="metric-icon green">◉</div><div class="metric-value" id="mSources">0</div><div class="metric-label">Джерел</div></div>
-        </div>
+    <section class="screen" data-screen="channels">
+      <div class="section-head"><h2>Канали публікації</h2><button class="link" data-action="target-add">+ Додати</button></div>
+      <div id="targetsList" class="list"></div>
+      <div class="section-head"><h2>Джерела</h2><button class="link" data-action="source-add">+ Додати</button></div>
+      <div id="sourcesList" class="list"></div>
+    </section>
 
-        <div class="section-head live-head">
-          <div><h2>На публікацію</h2><span class="live-sub"><i></i><span id="liveQueueCount">Синхронізація…</span></span></div>
-          <div class="live-head-actions"><button id="liveQueueRefresh" class="mini-circle" type="button" aria-label="Оновити">↻</button><button class="text-button" data-go="posts">Усі</button></div>
-        </div>
-        <div id="liveQueue" class="live-queue" aria-live="polite">
-          <div class="live-skeleton"></div><div class="live-skeleton"></div>
-        </div>
+    <section class="screen" data-screen="settings">
+      <div class="card">
+        <h3>Автоматизація</h3>
+        <label class="row"><span>Автопублікація<small>Готові пости стають у чергу самі</small></span><input type="checkbox" data-setting="publish_mode"></label>
+        <label class="row"><span>Автообробка фото<small>AI прибирає чужі водяні знаки</small></span><input type="checkbox" data-setting="photo_edit_mode"></label>
+        <label class="row"><span>Збір з джерел<small>Вимкни, щоб поставити на паузу</small></span><input type="checkbox" data-setting="processing_paused" data-inverse></label>
+        <label class="row"><span>Лише пости з медіа<small>Пропускати текстові пости джерел</small></span><input type="checkbox" data-setting="require_media"></label>
+      </div>
+      <div class="card">
+        <h3>Ліміти та інтервали</h3>
+        <div id="quotaList"></div>
+      </div>
+      <div class="card">
+        <h3>AI-редактор</h3>
+        <button class="row action" data-action="prompt" data-key="channel_topic"><span>Тематика каналу<small id="pTopic">—</small></span><i>›</i></button>
+        <button class="row action" data-action="prompt" data-key="text_prompt_custom"><span>Правила тексту<small id="pText">—</small></span><i>›</i></button>
+        <button class="row action" data-action="prompt" data-key="emoji_prompt_custom"><span>Правила emoji<small id="pEmoji">—</small></span><i>›</i></button>
+        <button class="row action" data-action="prompt" data-key="image_prompt_custom"><span>Правила фото<small id="pImage">—</small></span><i>›</i></button>
+        <button class="row action" data-action="api-key"><span>OpenAI ключ<small id="pKey">—</small></span><i>›</i></button>
+      </div>
+      <div class="card">
+        <h3>Зовнішні джерела</h3>
+        <label class="row"><span>Web-новини (RSS)<small>Новини світових спортивних медіа</small></span><input type="checkbox" data-setting="web_sources_enabled"></label>
+        <label class="row"><span>Щоденні топ-матчі<small>Окремий пост з розкладом дня</small></span><input type="checkbox" data-setting="daily_fixtures_enabled"></label>
+        <div class="row"><span>Мін. WebRank</span><div class="stepper" data-step-setting="web_min_score" data-step="5"></div></div>
+        <div class="row"><span>Web-постів на день</span><div class="stepper" data-step-setting="web_max_per_day" data-step="1"></div></div>
+      </div>
+      <div class="card">
+        <h3>Система</h3>
+        <div id="systemList"></div>
+      </div>
+    </section>
+  </main>
 
-        <div class="section-head"><h2>Система</h2><button class="text-button" data-refresh>Оновити</button></div>
-        <div class="system-card panel lux-system">
-          <div class="system-row"><div><span class="system-name">Telegram Reader</span><span class="system-desc">Парсинг джерел</span></div><span id="readerState" class="state-badge">…</span></div>
-          <div class="divider"></div>
-          <div class="system-row"><div><span class="system-name">Premium Publisher</span><span class="system-desc" id="publisherDesc">Публікація з Premium emoji</span></div><span id="publisherState" class="state-badge">…</span></div>
-          <div class="divider"></div>
-          <div class="system-row"><div><span class="system-name">Режим публікації</span><span class="system-desc">Керується окремо для workspace</span></div><span id="publishModeState" class="state-badge accent">…</span></div>
-          <div class="divider"></div>
-          <div class="system-row"><div><span class="system-name">Web Intelligence</span><span class="system-desc">Зовнішні джерела та ранжування</span></div><span id="webWorkerState" class="state-badge">…</span></div>
-          <div class="divider"></div>
-          <div class="system-row"><div><span class="system-name">Persistent Storage</span><span class="system-desc" id="storageDesc">Перевірка сховища</span></div><span id="storageState" class="state-badge">…</span></div>
-          <div class="divider"></div>
-          <div class="system-row"><div><span class="system-name">Uptime</span><span class="system-desc">Поточний production runtime</span></div><span id="uptimeState" class="state-badge accent">…</span></div>
-        </div>
+  <nav class="tabbar">
+    <button data-nav="home" class="active"><span>⌂</span>Огляд</button>
+    <button data-nav="queue"><span>☰</span>Черга<i id="queueBadge" class="badge hidden"></i></button>
+    <button data-nav="channels"><span>⇄</span>Канали</button>
+    <button data-nav="settings"><span>⚙</span>Налаштування</button>
+  </nav>
 
-        <button id="analyticsButton" class="hidden" type="button"></button>
-        <div id="analyticsCard" class="panel analytics-card hidden"></div>
-      </section>
-
-      <section id="screen-posts" class="screen" data-screen="posts">
-        <div class="page-title-row"><div><span class="eyebrow">CONTENT FLOW</span><h1>Черга</h1><p class="page-subtitle">Перевірка → редагування → публікація</p></div><button class="circle-btn" data-refresh aria-label="Оновити">↻</button></div>
-        <div class="segmented" id="postTabs"><button class="active" data-post-tab="ready">На публікацію</button><button data-post-tab="scheduled">Заплановані</button><button data-post-tab="archive">Історія</button></div>
-        <div id="postsList" class="posts-list"></div>
-      </section>
-
-      <section id="screen-channels" class="screen" data-screen="channels">
-        <div class="page-title-row"><div><span class="eyebrow">ROUTING</span><h1>Канали</h1><p class="page-subtitle">Маршрути публікації та джерела контенту</p></div><button class="circle-btn" id="addChannelButton">＋</button></div>
-        <div class="section-head"><h2>Канали публікації</h2><span id="targetsCount" class="muted"></span></div>
-        <div id="targetsList" class="stack-list"></div>
-        <div class="section-head sources-head"><h2>Telegram-джерела</h2><button class="text-button" id="addSourceButton">Додати</button></div>
-        <div id="sourcesList" class="stack-list"></div>
-      </section>
-
-      <section id="screen-settings" class="screen" data-screen="settings">
-        <div class="page-title-row"><div><span class="eyebrow">WORKSPACE</span><h1>Система</h1><p class="page-subtitle">Автоматизація, AI, ліміти та стан сервісів</p></div></div>
-        <div class="settings-group panel">
-          <div class="settings-title">Автоматизація</div>
-          <div class="setting-row"><div><strong>Автопублікація</strong><small>Публікувати готові новини автоматично</small></div><button id="publishToggle" class="toggle" data-mode="publish"><span></span></button></div>
-          <div class="divider"></div>
-          <div class="setting-row"><div><strong>Автообробка фото</strong><small>Редагувати фото перед публікацією</small></div><button id="photoToggle" class="toggle" data-mode="photo"><span></span></button></div>
-          <div class="divider"></div>
-          <div class="setting-row"><div><strong>Парсинг джерел</strong><small>Тимчасово зупинити нові кандидати</small></div><button id="pauseToggle" class="toggle inverse" data-mode="paused"><span></span></button></div>
-        </div>
-        <div class="section-head"><h2>Ліміти постів</h2><span class="muted">Europe/Kyiv</span></div>
-        <div id="quotaList" class="quota-list"></div>
-        <div class="section-head"><h2>Premium emoji</h2></div>
-        <div class="panel premium-panel"><div class="premium-head"><div class="premium-orb">✦</div><div><strong>Premium Publisher</strong><small id="premiumStatusText">Перевірка…</small></div></div><div id="premiumPalette" class="emoji-palette preview-only"></div></div>
-        <div class="version-note">Auto Posting · private production workspace</div>
-      </section>
-    </main>
-
-    <nav class="bottom-nav lux-nav">
-      <button class="nav-item active" data-nav="home"><span>⌂</span><small>Огляд</small></button>
-      <button class="nav-item queue-nav" data-nav="posts"><span>▣</span><small>Черга</small><i id="queueBadge" class="nav-badge hidden">0</i></button>
-      <button class="nav-item" data-nav="channels"><span>⌁</span><small>Канали</small></button>
-      <button class="nav-item" data-nav="settings"><span>⚙</span><small>Система</small></button>
-    </nav>
+  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+    <div class="sheet-backdrop" data-action="close-sheet"></div>
+    <div class="sheet-body"><div class="handle"></div><div id="sheetContent"></div></div>
   </div>
-
-  <div id="sheetBackdrop" class="sheet-backdrop hidden"></div>
-  <section id="postSheet" class="sheet hidden" aria-modal="true"><div class="sheet-handle"></div><div id="postSheetContent"></div></section>
-
-  <section id="editorModal" class="modal hidden" aria-modal="true">
-    <div class="modal-card panel">
-      <div class="modal-head"><div><span class="eyebrow">EDITOR</span><h2>Редагування тексту</h2></div><button class="circle-btn" data-close-modal>×</button></div>
-      <div class="editor-toolbar"><button data-format="bold"><b>B</b></button><button data-format="italic"><i>I</i></button><button data-format="blockquote">❝</button></div>
-      <div id="richEditor" class="rich-editor" contenteditable="true"></div>
-      <div class="editor-label">Premium emoji</div>
-      <div id="editorPalette" class="emoji-palette"></div>
-      <div class="modal-actions"><button class="btn ghost" data-close-modal>Скасувати</button><button id="saveEditorButton" class="btn primary">Зберегти</button></div>
-    </div>
-  </section>
-
-  <section id="formModal" class="modal hidden" aria-modal="true">
-    <div class="modal-card panel compact-modal">
-      <div class="modal-head"><div><span class="eyebrow" id="formEyebrow">NEW</span><h2 id="formTitle">Додати</h2></div><button class="circle-btn" data-close-form>×</button></div>
-      <div id="formFields"></div>
-      <div class="modal-actions"><button class="btn ghost" data-close-form>Скасувати</button><button id="formSubmit" class="btn primary">Зберегти</button></div>
-    </div>
-  </section>
-
-  <div id="toast" class="toast hidden"></div>
-  <div id="loader" class="loader-overlay"><div class="loader-logo"></div><div class="loader-ring"></div><span>Auto Posting</span></div>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="./app.js?v=6"></script>
+  <div id="toast" class="toast hidden" role="status"></div>
 </body>
 </html>

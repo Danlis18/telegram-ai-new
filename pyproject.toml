@@ -1,0 +1,22 @@
+[project]
+name = "autoposting"
+version = "2.0.0"
+description = "Multi-workspace Telegram news autoposting platform: collection, AI editing, moderation and publishing."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py312"
+extend-exclude = ["legacy_ref"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003", "B008", "SIM105", "RUF006"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*" = ["ASYNC", "RUF005"]

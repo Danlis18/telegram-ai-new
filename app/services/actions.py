@@ -1,0 +1,216 @@
+"""Post operations shared by the bot, the Mini App API and automation.
+
+Every user-facing surface calls these methods, so behaviour (validation, learning
+from edits, card updates, notifications) is identical everywhere.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from app.bot.cards import CardService
+from app.core.config import Settings
+from app.core.text import plain
+from app.db import FeedbackRepo, PostsRepo, WorkspaceRepo
+from app.db.feedback import REJECTION_REASONS
+from app.db.posts import FAILED, READY, REJECTED, SCHEDULED, SKIPPED
+from app.services.ai.editor import AIEditor, normalize_post_html
+from app.services.ai.images import AIImages
+from app.services.policy import current_period
+from app.services.publishing.service import PublishingService, PublishOutcome
+from app.services.telegram_media import TelegramMedia
+
+log = logging.getLogger(__name__)
+EDITABLE = (READY, SCHEDULED, FAILED)
+
+
+class ActionError(ValueError):
+    """User-facing validation error (message is safe to show)."""
+
+
+@dataclass
+class PhotoEditResult:
+    edited: int = 0
+    total: int = 0
+    failures: list[str] = field(default_factory=list)
+
+
+class PostActions:
+    def __init__(
+        self,
+        settings: Settings,
+        posts: PostsRepo,
+        workspace: WorkspaceRepo,
+        feedback: FeedbackRepo,
+        editor: AIEditor,
+        images: AIImages,
+        publishing: PublishingService,
+        cards: CardService,
+        media: TelegramMedia,
+    ) -> None:
+        self.settings = settings
+        self.posts = posts
+        self.workspace = workspace
+        self.feedback = feedback
+        self.editor = editor
+        self.images = images
+        self.publishing = publishing
+        self.cards = cards
+        self.media = media
+        self.replacement_requested: Callable[[], None] = lambda: None
+        publishing.subscribe(self._on_published)
+
+    async def _post(self, user_id: int, post_id: int, statuses: tuple[str, ...] | None = None) -> dict:
+        post = await self.posts.get(user_id, post_id)
+        if not post:
+            raise ActionError("Пост не знайдено")
+        if statuses and post["status"] not in statuses:
+            raise ActionError("Цю дію не можна виконати для поста в поточному статусі")
+        return post
+
+    # ---- new ready post ------------------------------------------------------------------------
+    async def deliver_ready(self, user_id: int, post_id: int, candidate) -> None:
+        """Upload media with the moderation card, then run the workspace's automation."""
+        post = await self._post(user_id, post_id)
+        uploads: list[tuple[str, bytes]] = []
+        source_ids: list[int] = []
+        if candidate.media:
+            for item in candidate.media[:10]:
+                uploads.append((item.kind, await item.data()))
+                source_ids.append(item.source_message_id)
+        elif candidate.creative is not None:
+            uploads.append(("photo", await candidate.creative(user_id, post.get("rewritten_text") or "")))
+            source_ids.append(candidate.message_id)
+
+        file_ids = await self.cards.send(user_id, post, uploads=uploads or None)
+        if file_ids:
+            await self.posts.replace_media(
+                post_id,
+                [
+                    {"source_message_id": sid, "media_type": kind, "original_file_id": fid}
+                    for (kind, _), sid, fid in zip(uploads, source_ids, file_ids, strict=False)
+                ],
+            )
+
+        ws = await self.workspace.settings(user_id)
+        photo_failed = False
+        if ws.photo_auto and candidate.creative is None and any(kind == "photo" for kind, _ in uploads):
+            result = await self.clean_photos(user_id, post_id)
+            photo_failed = bool(result.failures) and not result.edited
+        if ws.publish_auto and not photo_failed:
+            await self.enqueue(user_id, post_id)
+
+    # ---- text -----------------------------------------------------------------------------------
+    async def edit_text(self, user_id: int, post_id: int, new_html: str) -> dict:
+        post = await self._post(user_id, post_id, EDITABLE)
+        corrected = normalize_post_html(new_html)
+        if len(plain(corrected)) < 12:
+            raise ActionError("Текст занадто короткий")
+        await self.feedback.add_correction(user_id, post_id, post.get("original_text") or "", post.get("rewritten_text") or "", corrected)
+        await self.posts.update(user_id, post_id, rewritten_text=corrected)
+        await self.cards.refresh(user_id, post_id)
+        return await self._post(user_id, post_id)
+
+    async def regenerate(self, user_id: int, post_id: int) -> dict:
+        post = await self._post(user_id, post_id, EDITABLE)
+        result = await self.editor.rewrite(user_id, post.get("original_text") or "", post.get("source") or "", with_preferences=False)
+        if not result.text:
+            raise ActionError(result.reason or "AI не підготував текст")
+        await self.posts.update(user_id, post_id, rewritten_text=result.text, score=result.score)
+        await self.cards.refresh(user_id, post_id)
+        return await self._post(user_id, post_id)
+
+    # ---- photos ------------------------------------------------------------------------------------
+    async def clean_photos(
+        self, user_id: int, post_id: int, progress: Callable[[int, int], Awaitable[None]] | None = None
+    ) -> PhotoEditResult:
+        post = await self._post(user_id, post_id, EDITABLE)
+        if str(post.get("source") or "").startswith("web:"):
+            raise ActionError("Креатив web-поста вже згенеровано й оброблено")
+        photos = [m for m in await self.posts.media(post_id) if m["media_type"] == "photo"]
+        result = PhotoEditResult(total=len(photos))
+        if not photos:
+            raise ActionError("У пості немає фото")
+        replacements: dict[int, bytes] = {}
+        for index, item in enumerate(photos, 1):
+            if progress:
+                await progress(index, len(photos))
+            try:
+                source = await self.media.download(item["original_file_id"])
+                replacements[item["position"]] = await self.images.clean(user_id, source, post.get("rewritten_text") or "")
+            except Exception as exc:
+                result.failures.append(f"Фото {index}: {str(exc)[:200]}")
+                await self.posts.set_media_edit(item["id"], None, str(exc)[:500])
+        if replacements:
+            new_ids = await self.cards.replace_media(user_id, post_id, replacements)
+            for item in photos:
+                if item["position"] in new_ids:
+                    await self.posts.set_media_edit(item["id"], new_ids[item["position"]])
+                    result.edited += 1
+            await self.cards.refresh(user_id, post_id)
+        return result
+
+    async def restore_photos(self, user_id: int, post_id: int) -> None:
+        await self._post(user_id, post_id, EDITABLE)
+        media = await self.posts.media(post_id)
+        await self.posts.restore_media(post_id)
+        edited = {m["position"]: await self.media.download(m["original_file_id"]) for m in media if m.get("edited_file_id")}
+        if edited:
+            await self.cards.replace_media(user_id, post_id, edited)
+        await self.cards.refresh(user_id, post_id)
+
+    # ---- routing / moderation ---------------------------------------------------------------------
+    async def set_target(self, user_id: int, post_id: int, target_id: int) -> None:
+        await self._post(user_id, post_id, EDITABLE)
+        if not await self.workspace.get_target(user_id, target_id):
+            raise ActionError("Канал не знайдено")
+        await self.posts.update(user_id, post_id, target_id=int(target_id))
+        await self.cards.refresh(user_id, post_id)
+
+    async def reject(self, user_id: int, post_id: int, reason_code: str = "skip", custom: str = "") -> None:
+        post = await self._post(user_id, post_id, EDITABLE)
+        await self.posts.update(user_id, post_id, status=SKIPPED if reason_code == "skip" and not custom else REJECTED, scheduled_at=None)
+        if reason_code != "skip" or custom:
+            reason = custom.strip() or REJECTION_REASONS.get(reason_code, reason_code)
+            await self.feedback.add_rejection(user_id, post, reason)
+            period = current_period(self.settings.tz)
+            if period:
+                await self.feedback.request_replacement(user_id, post_id, period)
+                self.replacement_requested()
+        self.publishing.schedule_changed.set()
+        await self.cards.refresh(user_id, post_id)
+
+    # ---- publication ---------------------------------------------------------------------------------
+    async def publish(self, user_id: int, post_id: int) -> PublishOutcome:
+        return await self.publishing.publish(user_id, post_id)
+
+    async def enqueue(self, user_id: int, post_id: int) -> PublishOutcome | datetime:
+        result = await self.publishing.enqueue(user_id, post_id)
+        if isinstance(result, datetime):
+            await self.cards.refresh(user_id, post_id)
+        return result
+
+    async def schedule(self, user_id: int, post_id: int, when: datetime) -> datetime:
+        try:
+            result = await self.publishing.schedule(user_id, post_id, when)
+        except ValueError as exc:
+            raise ActionError(str(exc)) from exc
+        await self.cards.refresh(user_id, post_id)
+        return result
+
+    async def unschedule(self, user_id: int, post_id: int) -> None:
+        await self.publishing.unschedule(user_id, post_id)
+        await self.cards.refresh(user_id, post_id)
+
+    async def _on_published(self, user_id: int, post: dict, outcome: PublishOutcome) -> None:
+        await self.cards.refresh(user_id, outcome.post_id)
+        if not outcome.ok:
+            await self.cards.notify(
+                user_id,
+                f"🔴 <b>Пост #{outcome.post_id} не опубліковано</b>\n<code>{html.escape(outcome.error[:600])}</code>\n\n"
+                "Перевір, що бот і Premium-акаунт — адміни каналу з правом публікації.",
+            )
