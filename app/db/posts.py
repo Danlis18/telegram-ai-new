@@ -145,6 +145,20 @@ class PostsRepo:
         )
         return rowcount == 1
 
+    async def transition(self, user_id: int, post_id: int, allowed: tuple[str, ...], status: str, **fields: Any) -> bool:
+        """Change status only if the post is still in one of ``allowed``.
+
+        A check followed by an unconditional update could overwrite ``publishing`` or
+        ``published`` and send the post a second time.
+        """
+        items = [("status", status), *((k, v) for k, v in fields.items() if k in _UPDATABLE), ("updated_at", db_now())]
+        placeholders = ",".join("?" for _ in allowed)
+        _, rowcount = await self.db.execute(
+            f"UPDATE news SET {', '.join(f'{k}=?' for k, _ in items)} WHERE id=? AND user_id=? AND status IN ({placeholders})",
+            [*(v for _, v in items), int(post_id), int(user_id), *allowed],
+        )
+        return rowcount == 1
+
     async def mark_published(self, user_id: int, post_id: int, *, via: str, target: str, message_ids: list[int]) -> None:
         now = db_now()
         await self.db.execute(
@@ -154,11 +168,14 @@ class PostsRepo:
             (now, via, target, json.dumps(message_ids), now, int(post_id), int(user_id)),
         )
 
-    async def mark_failed(self, user_id: int, post_id: int, error: str, *, retry_at: datetime | None = None) -> None:
+    async def mark_failed(
+        self, user_id: int, post_id: int, error: str, *, retry_at: datetime | None = None, message_ids: list[int] | None = None
+    ) -> None:
         status, scheduled = (SCHEDULED, to_db(retry_at)) if retry_at else (FAILED, None)
         await self.db.execute(
-            "UPDATE news SET status=?, scheduled_at=COALESCE(?, scheduled_at), last_error=?, updated_at=? WHERE id=? AND user_id=?",
-            (status, scheduled, error[:1500], db_now(), int(post_id), int(user_id)),
+            """UPDATE news SET status=?, scheduled_at=?, last_error=?,
+                   published_message_ids=COALESCE(?, published_message_ids), updated_at=? WHERE id=? AND user_id=?""",
+            (status, scheduled, error[:1500], json.dumps(message_ids) if message_ids else None, db_now(), int(post_id), int(user_id)),
         )
 
     async def recover_interrupted(self) -> int:

@@ -2,7 +2,7 @@ import asyncio
 from datetime import timedelta
 
 import pytest
-from telegram.error import TimedOut
+from telegram.error import BadRequest, RetryAfter
 
 from app.core.config import Settings
 from app.core.timeutil import utc_now
@@ -14,8 +14,11 @@ OWNER = 1001
 
 class FakeSender:
     def __init__(self, via, *, online=True, error=None):
-        self.via, self.online, self.error = via, online, error
+        self.via, self.online, self.configured, self.error = via, online, online, error
         self.calls = []
+
+    async def ensure_online(self):
+        return self.online
 
     async def send(self, ref, text, media):
         self.calls.append((ref, text, media))
@@ -63,17 +66,17 @@ async def test_falls_back_to_bot_when_premium_cannot_write(repos, settings):
 async def test_transient_error_is_rescheduled_permanent_fails(repos, settings):
     workspace, posts, _ = repos
     post_id = await _ready_post(workspace, posts)
-    service = PublishingService(settings, posts, workspace, FakeSender("bot", error=TimedOut()), FakeSender("p", online=False))
+    service = PublishingService(settings, posts, workspace, FakeSender("bot", error=RetryAfter(60)), FakeSender("p", online=False))
     outcome = await service.publish(OWNER, post_id)
     assert not outcome.ok and outcome.retry_at is not None
     assert (await posts.get(OWNER, post_id))["status"] == "scheduled"
 
     other = await posts.create(OWNER, source="src", source_message_id=2, original_text="інший", status="ready")
-    service.bot_sender = FakeSender("bot", error=RuntimeError("chat not found"))
+    service.bot_sender = FakeSender("bot", error=BadRequest("chat not found"))
     outcome = await service.publish(OWNER, other)
     assert not outcome.ok and outcome.retry_at is None
     row = await posts.get(OWNER, other)
-    assert row["status"] == "failed" and "chat not found" in row["last_error"]
+    assert row["status"] == "failed" and "chat not found" in row["last_error"].lower()
 
 
 async def test_no_target_fails_cleanly(repos, settings):

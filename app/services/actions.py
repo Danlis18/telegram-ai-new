@@ -17,7 +17,7 @@ from app.core.config import Settings
 from app.core.text import plain
 from app.db import FeedbackRepo, PostsRepo, WorkspaceRepo
 from app.db.feedback import REJECTION_REASONS
-from app.db.posts import FAILED, READY, REJECTED, SCHEDULED, SKIPPED
+from app.db.posts import FAILED, READY, RECEIVED, REJECTED, SCHEDULED, SKIPPED
 from app.services.ai.editor import AIEditor, normalize_post_html
 from app.services.ai.images import AIImages
 from app.services.policy import current_period
@@ -75,7 +75,7 @@ class PostActions:
     # ---- new ready post ------------------------------------------------------------------------
     async def deliver_ready(self, user_id: int, post_id: int, candidate) -> None:
         """Upload media with the moderation card, then run the workspace's automation."""
-        post = await self._post(user_id, post_id)
+        post = {**await self._post(user_id, post_id), "status": READY}
         uploads: list[tuple[str, bytes]] = []
         source_ids: list[int] = []
         if candidate.media:
@@ -87,6 +87,8 @@ class PostActions:
             source_ids.append(candidate.message_id)
 
         file_ids = await self.cards.send(user_id, post, uploads=uploads or None)
+        if len(file_ids) != len(uploads):
+            raise RuntimeError(f"Telegram saved {len(file_ids)} of {len(uploads)} media files")
         if file_ids:
             await self.posts.replace_media(
                 post_id,
@@ -96,6 +98,16 @@ class PostActions:
                 ],
             )
 
+        # Publishable only now, when the media is stored: until this moment neither a button,
+        # nor the queue, nor the Mini App can publish the post without its photos.
+        await self.posts.transition(user_id, post_id, (RECEIVED,), READY)
+        try:
+            await self._automate(user_id, post_id, candidate, uploads)
+        except Exception:
+            # The post is delivered and can be published by hand, so its status must not change.
+            log.exception("Automation failed post=%s user=%s", post_id, user_id)
+
+    async def _automate(self, user_id: int, post_id: int, candidate, uploads: list[tuple[str, bytes]]) -> None:
         ws = await self.workspace.settings(user_id)
         photo_failed = False
         if ws.photo_auto and candidate.creative is None and any(kind == "photo" for kind, _ in uploads):
@@ -173,7 +185,9 @@ class PostActions:
 
     async def reject(self, user_id: int, post_id: int, reason_code: str = "skip", custom: str = "") -> None:
         post = await self._post(user_id, post_id, EDITABLE)
-        await self.posts.update(user_id, post_id, status=SKIPPED if reason_code == "skip" and not custom else REJECTED, scheduled_at=None)
+        status = SKIPPED if reason_code == "skip" and not custom else REJECTED
+        if not await self.posts.transition(user_id, post_id, EDITABLE, status, scheduled_at=None):
+            raise ActionError("Пост уже публікується або опублікований")
         if reason_code != "skip" or custom:
             reason = custom.strip() or REJECTION_REASONS.get(reason_code, reason_code)
             await self.feedback.add_rejection(user_id, post, reason)
@@ -211,6 +225,7 @@ class PostActions:
         if not outcome.ok:
             await self.cards.notify(
                 user_id,
-                f"<code>[ERR!] publish post#{outcome.post_id} failed</code>\n<pre>{html.escape(outcome.error[:600])}</pre>"
+                f"<code>[{'WARN' if outcome.uncertain else 'ERR!'}] publish post#{outcome.post_id} "
+                f"{'unconfirmed' if outcome.uncertain else 'failed'}</code>\n<pre>{html.escape(outcome.error[:600])}</pre>"
                 "<i>// перевір, що бот і Premium-акаунт — адміни каналу з правом публікації</i>",
             )

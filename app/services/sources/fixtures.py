@@ -16,8 +16,8 @@ from app.core.health import ONLINE, WARNING, HealthRegistry
 from app.core.timeutil import utc_now
 from app.db import FeedbackRepo, WorkspaceRepo
 from app.services.emoji import EmojiService
-from app.services.policy import is_russia_related
-from app.services.publishing.service import PublishingService
+from app.services.policy import is_blocked_geo
+from app.services.publishing.service import PublishingService, explain
 
 log = logging.getLogger(__name__)
 
@@ -225,7 +225,7 @@ class DailyFixtures:
             for f in self._cache[1]
             if f.kickoff.astimezone(self.settings.tz).date() == local.date()
             and f.kickoff >= now - timedelta(minutes=35)
-            and not is_russia_related(f"{f.league} {f.home} {f.away}")
+            and not is_blocked_geo(f"{f.league} {f.home} {f.away}")
         ]
         ranked = sorted({f.event_id: f for f in fixtures}.values(), key=lambda f: (-f.score, f.kickoff))
         strong = [f for f in ranked if f.score >= 34]
@@ -256,7 +256,8 @@ class DailyFixtures:
             record = await self.feedback.fixtures_status(day, uid)
             status = (record or {}).get("status") or ""
             attempts = int(status.split(":")[1]) if status.startswith("failed:") else 0
-            if status == "published" or attempts >= MAX_ATTEMPTS:
+            # "sending" means an earlier attempt was interrupted or unconfirmed: the post may be out.
+            if status in {"published", "sending", "unconfirmed"} or attempts >= MAX_ATTEMPTS:
                 continue
             fixtures = await self.top(now)
             ids = [f.event_id for f in fixtures]
@@ -265,12 +266,17 @@ class DailyFixtures:
                 pending = pending or attempts + 1 < MAX_ATTEMPTS
                 continue
             text = await self.render(fixtures, now)
+            await self.feedback.record_fixtures(day, uid, "sending", ids, text)
             try:
                 outcome = await self.publishing.send_html(uid, text)
                 error = outcome.error
             except Exception as exc:
                 log.exception("Daily fixtures publish failed user=%s", uid)
-                outcome, error = None, f"{type(exc).__name__}: {exc}"
+                error, uncertain = explain(exc)
+                if uncertain:
+                    await self.feedback.record_fixtures(day, uid, "unconfirmed", ids, text, error)
+                    continue
+                outcome = None
             if outcome is not None and outcome.ok:
                 await self.feedback.record_fixtures(day, uid, "published", ids, text)
             else:

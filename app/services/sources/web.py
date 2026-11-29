@@ -26,7 +26,7 @@ from app.core.timeutil import utc_now
 from app.db import PostsRepo, WorkspaceRepo
 from app.services.ai.images import AIImages
 from app.services.pipeline import Candidate, Pipeline
-from app.services.policy import is_russia_related, similarity, tokens
+from app.services.policy import is_blocked_geo, similarity, tokens
 
 log = logging.getLogger(__name__)
 
@@ -238,7 +238,7 @@ class WebDiscovery:
             for group in groups
             for item in group
             if -0.5 <= (now - item.published).total_seconds() / 3600 <= max_age
-            and not is_russia_related(f"{item.title} {item.summary} {item.url}")
+            and not is_blocked_geo(f"{item.title} {item.summary} {item.url}")
         ]
         ranked = [(cluster, score_cluster(cluster, now, max_age)) for cluster in cluster_items(fresh)]
         ranked.sort(key=lambda pair: pair[1], reverse=True)
@@ -302,6 +302,7 @@ class WebDiscovery:
             message_id=int(cluster.key[:8], 16),
             text_html=html.escape(text, quote=False),
             origin_url=cluster.newest.url,
+            dedupe_text=html.escape("\n".join(lines), quote=False),
         )
 
     async def run_once(self) -> dict[int, int]:

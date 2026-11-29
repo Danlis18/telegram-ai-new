@@ -11,18 +11,19 @@ from datetime import datetime, timedelta
 from telegram import BotCommand, LinkPreviewOptions, MenuButtonWebApp, Update, WebAppInfo
 from telegram import InlineKeyboardButton as Btn
 from telegram.constants import ChatAction
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from app.bot import keyboards as kb
 from app.bot import ui
-from app.core.text import plain
+from app.core.text import plain, plain_multiline, supported_only
 from app.core.timeutil import from_db, utc_now
 from app.db.feedback import REJECTION_REASONS
 from app.db.posts import ARCHIVE_STATUSES, FAILED, READY, SCHEDULED
 from app.db.workspace import PERIODS
 from app.services import imaging
 from app.services.actions import ActionError
+from app.services.ai.editor import normalize_post_html
 from app.services.publishing.service import PublishOutcome
 
 log = logging.getLogger(__name__)
@@ -133,7 +134,7 @@ class BotApplication:
         }
 
     # ---- lifecycle ---------------------------------------------------------------------------
-    async def start(self) -> None:
+    def build(self) -> Application:
         app = Application.builder().bot(self.s.bot).concurrent_updates(self.s.settings.telegram_concurrent_updates).build()
         app.add_handler(CommandHandler(["start", "menu"], self.cmd_start))
         app.add_handler(CommandHandler("app", self.cmd_app))
@@ -142,6 +143,10 @@ class BotApplication:
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
         app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, self.on_image))
         app.add_error_handler(self.on_error)
+        return app
+
+    async def start(self) -> None:
+        app = self.build()
         await app.initialize()
         await app.start()
         await app.updater.start_polling(drop_pending_updates=True, allowed_updates=["message", "callback_query"])
@@ -454,7 +459,7 @@ class BotApplication:
             + ui.comment("скопіюй текст нижче, виправ і надішли наступним повідомленням; форматування і Premium emoji зберігаються"),
             kb.cancel(f"card:{post['id']}"),
         )
-        await self.s.cards.notify(uid, post.get("rewritten_text") or "—")
+        await self.s.cards.notify(uid, normalize_post_html(post.get("rewritten_text") or "—"))
 
     async def cb_regenerate(self, update, context, uid, args) -> None:
         await self._answer(update, "> ai rewrite…")
@@ -463,10 +468,8 @@ class BotApplication:
 
     async def cb_original(self, update, context, uid, args) -> None:
         post = await self._post_or_fail(uid, self._ids(args)[0])
-        source = post.get("original_text") or "—"
-        await self.s.cards.notify(
-            uid, f"{ui.header('cat', f'source_{post["id"]}.txt')} <code>{ui.esc(post['source'])}</code>\n\n{source}"[:4000]
-        )
+        source = ui.esc(plain_multiline(post.get("original_text") or "—")[:3500])
+        await self.s.cards.notify(uid, f"{ui.header('cat', f'source_{post["id"]}.txt')} <code>{ui.esc(post['source'])}</code>\n\n{source}")
 
     async def cb_photos(self, update, context, uid, args) -> None:
         post_id = self._ids(args)[0]
@@ -907,7 +910,7 @@ class BotApplication:
         kind = state["kind"]
         try:
             if kind == "edit_text":
-                await self.s.actions.edit_text(uid, state["post_id"], message.text_html)
+                await self.s.actions.edit_text(uid, state["post_id"], supported_only(message.text_html))
                 await self._reply(message, ui.ok("текст оновлено в картці") + "\n" + ui.comment("правка збережена як приклад стилю для AI"))
             elif kind == "schedule":
                 when = _parse_local_datetime(text, self.s.settings.tz, utc_now())
@@ -926,20 +929,23 @@ class BotApplication:
                     "emoji": "emoji_prompt_custom",
                     "image": "image_prompt_custom",
                 }[state["key"]]
-                await self.s.workspace.set_setting(uid, key, "" if text == "-" else text)
+                await self.s.workspace.set_setting(uid, key, "" if text == "-" or text.upper() == "RESET" else text)
                 await self._reply(message, ui.ok("збережено"), kb.markup([kb.back("ai", "‹ config/ai")]))
             elif kind == "api_key":
+                # One attempt per prompt: otherwise the next ordinary message would be deleted too.
+                context.user_data.pop("await", None)
                 try:
                     await message.delete()
-                except BadRequest:
-                    pass
+                except TelegramError:
+                    await self.s.cards.notify(uid, ui.err("не вдалося видалити повідомлення з ключем — видали його сам"))
                 await self.s.ai.set_workspace_key(uid, text)
                 await self.s.cards.notify(
                     uid, ui.ok("ключ перевірено і збережено (зашифровано)"), kb.markup([kb.back("ext", "‹ config/external")])
                 )
             elif kind == "target_add":
                 ref, _, title = text.partition(" ")
-                await self.s.workspace.add_target(uid, ref, title)
+                channel = await self.s.channel_access.verify(uid, ref, title)
+                await self.s.workspace.add_target(uid, channel.ref, channel.title)
                 await self._reply(message, ui.ok("канал додано"), kb.markup([kb.back("ch", "‹ channels")]))
             elif kind == "signature":
                 await self.s.workspace.update_target(uid, state["target_id"], signature_html="" if text == "-" else message.text_html)
@@ -990,7 +996,11 @@ class BotApplication:
             return
         data = bytes(await (await tg_file.get_file()).download_as_bytearray())
         try:
-            await imaging.validate(data)
+            width, height = await imaging.validate(data)
+            if state["kind"] == "logo" and min(width, height) < 64:
+                raise imaging.ImageError("логотип замалий (мінімум 64×64)")
+            if state["kind"] == "template" and not await imaging.has_transparency(data):
+                raise imaging.ImageError("у шаблоні немає прозорої області: він повністю закрив би фото")
         except imaging.ImageError as exc:
             await self._reply(message, ui.err(str(exc)))
             return
@@ -998,7 +1008,9 @@ class BotApplication:
             await self.s.workspace.set_setting(uid, "brand_logo_b64", base64.b64encode(data).decode("ascii"))
             await self._reply(message, ui.ok("логотип збережено"), kb.markup([kb.back("ai", "‹ config/ai")]))
         else:
-            template_id = await self.s.feedback.add_template(uid, getattr(tg_file, "file_name", None) or "Template", data)
+            template_id = await self.s.feedback.add_template(
+                uid, message.caption or getattr(tg_file, "file_name", None) or "Template", data
+            )
             await self.s.workspace.set_setting(uid, "selected_template_id", str(template_id))
             await self._reply(message, ui.ok("шаблон додано і вибрано"), kb.markup([kb.back("tpl", "‹ templates")]))
         context.user_data.pop("await", None)

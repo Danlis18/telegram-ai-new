@@ -32,6 +32,7 @@ from app.db.posts import READY
 from app.services.emoji import EmojiService
 from app.services.pipeline import Candidate, MediaItem, Pipeline
 from app.services.policy import QuotaPolicy, current_period
+from app.services.telegram_proxy import ensure_proxy
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +113,8 @@ class TelegramReader:
         self.notify_owner = notify_owner
         self.client: TelegramClient | None = None
         self.identity: dict = {}
+        self._stopping = False
+        self._last_failure = ""
         self._chat_to_source: dict[int, str] = {}
         self._subscribers: dict[str, list[int]] = {}
         self.sync_requested = asyncio.Event()
@@ -143,8 +146,9 @@ class TelegramReader:
         if not self.configured:
             self.health.mark("reader", WARNING, "not configured")
             return
-        self.client = self._build()
         try:
+            await ensure_proxy(self.settings)
+            self.client = self._build()
             await self.client.connect()
             if not await self.client.is_user_authorized():
                 raise ReaderNotAuthorized("Telegram .session is not authorized")
@@ -158,6 +162,7 @@ class TelegramReader:
         self.client.add_event_handler(self._on_message, events.NewMessage(func=self._is_single_source_message))
         self.client.add_event_handler(self._on_album, events.Album(func=lambda e: e.chat_id in self._chat_to_source))
         await self.sync_sources()
+        self._last_failure = ""
         await self.workspace.set_global("reader_status", "ONLINE")
         await self.workspace.set_global("reader_error", "")
         self.health.mark("reader", ONLINE, f"@{self.identity['username'] or self.identity['id']}", sources=len(self._chat_to_source))
@@ -170,13 +175,19 @@ class TelegramReader:
         ]
         try:
             await self.client.run_until_disconnected()
+            # Telethon returns normally when it gives up reconnecting. Raising lets the supervisor
+            # start a fresh connection; returning would stop collection until the next deploy.
+            if not self._stopping:
+                raise ConnectionError("Telegram reader connection lost")
         finally:
             for task in workers:
                 task.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
+            self.identity = {}
             self.health.mark("reader", ERROR, "disconnected")
 
     async def stop(self) -> None:
+        self._stopping = True
         if self.client is not None:
             await self.client.disconnect()
 
@@ -192,6 +203,9 @@ class TelegramReader:
         self.health.mark("reader", ERROR, status)
         await self.workspace.set_global("reader_status", status)
         await self.workspace.set_global("reader_error", f"{name}: {str(exc)[:900]}")
+        if status == self._last_failure:
+            return  # already reported; the supervisor retries every minute
+        self._last_failure = status
         await self.notify_owner(
             f"<code>[ERR!] reader offline :: {html.escape(status)}</code>\n<pre>{html.escape(hint)}</pre>"
             "<i>// бот і Mini App працюють; збір з Telegram-каналів зупинено до заміни session</i>"

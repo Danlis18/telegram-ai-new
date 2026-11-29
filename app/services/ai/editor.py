@@ -135,14 +135,12 @@ class AIEditor:
 
     async def _request(self, user_id: int, body: str) -> RewriteResult:
         async def run(client):
-            return await client.responses.create(
-                model=self.settings.openai_model,
-                instructions=INSTRUCTIONS,
-                input=body,
-                text=_FORMAT,
-                prompt_cache_key="autoposting-editor-v2",
-                **self.router.reasoning(),
-            )
+            async def create(**extra):
+                return await client.responses.create(
+                    model=self.settings.openai_model, instructions=INSTRUCTIONS, input=body, text=_FORMAT, **extra
+                )
+
+            return await self.router.with_optional(create, "text", prompt_cache_key="autoposting-editor-v2", **self.router.reasoning())
 
         response = await self.router.call(user_id, run)
         data = json.loads(response.output_text or "{}")
@@ -183,15 +181,18 @@ class AIEditor:
 
     async def translate(self, user_id: int, text: str) -> str:
         async def run(client):
-            return await client.responses.create(
-                model=self.settings.openai_model,
-                instructions=(
-                    "Переклади готовий Telegram-пост повністю українською, включно з <blockquote>. Збережи факти, імена, цифри "
-                    "і теги <b>, <i>, <blockquote>, <tg-emoji>. Власні назви можна лишити. Поверни лише текст поста."
-                ),
-                input=text[:6000],
-                **self.router.reasoning(),
-            )
+            async def create(**extra):
+                return await client.responses.create(
+                    model=self.settings.openai_model,
+                    instructions=(
+                        "Переклади готовий Telegram-пост повністю українською, включно з <blockquote>. Збережи факти, імена, цифри "
+                        "і теги <b>, <i>, <blockquote>, <tg-emoji>. Власні назви можна лишити. Поверни лише текст поста."
+                    ),
+                    input=text[:6000],
+                    **extra,
+                )
+
+            return await self.router.with_optional(create, "text", **self.router.reasoning())
 
         try:
             response = await self.router.call(user_id, run)

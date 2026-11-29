@@ -23,6 +23,43 @@ _ALIAS_RE = re.compile(r"</?(?:strong|em)>", re.IGNORECASE)
 _BLOCKQUOTE_ATTR_RE = re.compile(r"<blockquote\s+expandable\s*>", re.IGNORECASE)
 
 
+_TAG_TOKEN_RE = re.compile(r"<(/?)([a-z][a-z-]*)([^<>]*)>")
+
+
+def balance_tags(text: str) -> str:
+    """Close open tags, drop stray closing tags and nested quotes.
+
+    Telegram refuses a whole message over one unbalanced tag, so a single slip of the AI or
+    of an editor would make the post impossible to publish.
+    """
+    out: list[str] = []
+    stack: list[tuple[str, bool]] = []  # (tag, was it written to the output)
+    position = 0
+
+    def close_until(name: str | None) -> None:
+        while stack:
+            tag, written = stack.pop()
+            if written:
+                out.append(f"</{tag}>")
+            if tag == name:
+                return
+
+    for match in _TAG_TOKEN_RE.finditer(text):
+        out.append(text[position : match.start()])
+        position = match.end()
+        closing, name, attributes = match.groups()
+        if not closing:
+            written = not (name == "blockquote" and any(tag == name for tag, _ in stack))
+            stack.append((name, written))
+            if written:
+                out.append(f"<{name}{attributes}>")
+        elif any(tag == name for tag, _ in stack):
+            close_until(name)
+    out.append(text[position:])
+    close_until(None)
+    return "".join(out)
+
+
 def safe_html(text: str | None) -> str:
     """Escape everything except the small Telegram HTML subset posts use."""
     raw = (text or "").strip()
@@ -38,7 +75,7 @@ def safe_html(text: str | None) -> str:
 
     protected = _ALLOWED_TAG_RE.sub(keep, raw)
     escaped = html.escape(protected, quote=False)
-    return re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], escaped)
+    return balance_tags(re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], escaped))
 
 
 _LINK_RE = re.compile(r"""<a\s+href=(["'])(https?://[^"'<>\s]{1,300}|tg://[^"'<>\s]{1,200})\1\s*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
@@ -58,7 +95,22 @@ def safe_signature(text: str | None) -> str:
 
     result = safe_html(_LINK_RE.sub(keep_link, raw))
     result = re.sub(_LINK_START + r"(\d+)" + _LINK_START, lambda m: f'<a href="{links[int(m.group(1))]}">', result)
-    return result.replace(_LINK_END, "</a>")
+    return balance_tags(result.replace(_LINK_END, "</a>"))
+
+
+_ANY_TAG_RE = re.compile(r"</?[a-zA-Z][^<>]*>")
+
+
+def supported_only(message_html: str | None) -> str:
+    """Drop tags posts do not support (links, spoilers, code) but keep their text.
+
+    For HTML rendered from Telegram entities, where every ``<tag>`` is real markup; escaping it
+    would publish the tag itself as text.
+    """
+    return _ANY_TAG_RE.sub(lambda m: m.group(0) if _KEEP_TAG_RE.fullmatch(m.group(0)) else "", message_html or "")
+
+
+_KEEP_TAG_RE = re.compile(_ALLOWED_TAG_RE.pattern + r"|</?(?:strong|em)>|<blockquote\s+expandable\s*>", re.IGNORECASE)
 
 
 def plain(text: str | None) -> str:

@@ -5,6 +5,7 @@ from test_text_and_security import TOKEN, make_init_data
 from app.api.server import create_app
 from app.core.config import Settings
 from app.runtime import build_services
+from app.services.channel_access import Channel
 
 OWNER = 1001
 
@@ -45,6 +46,18 @@ async def test_auth_required(client):
 
 async def test_bootstrap_channels_settings_flow(client):
     http, services = client
+    asked = []
+
+    async def verify(user_id, ref, title=""):  # Telegram is not contacted from tests
+        asked.append((user_id, ref))
+        if ref == "@foreign":
+            raise ValueError("Додати можна лише канал, де ти сам адміністратор")
+        return Channel(ref, title)
+
+    services.channel_access.verify = verify
+    foreign = await http.post("/api/channels/targets", headers=auth(), json={"channel_ref": "@foreign"})
+    assert foreign.status_code == 400 and asked == [(OWNER, "@foreign")]
+    assert (await http.get("/api/channels", headers=auth())).json()["targets"] == []
     boot = (await http.get("/api/bootstrap", headers=auth())).json()
     assert boot["owner"] and boot["brand"] == "Auto Posting"
     assert (

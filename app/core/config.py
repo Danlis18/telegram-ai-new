@@ -7,12 +7,14 @@ patched, created or connected on import. Runtime paths are resolved explicitly b
 
 from __future__ import annotations
 
+import math
 import os
+import sqlite3
 from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, field_validator
+from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_DB_NAME = "autoposting.db"
@@ -28,8 +30,25 @@ def _chunked_env(prefix: str) -> str | None:
     return "".join(chunks) or None
 
 
+_LIMITS: dict[str, tuple[float, float]] = {
+    "telegram_concurrent_updates": (1, 64),
+    "bot_chat_cleanup_hours": (1, 24 * 14),
+    "openai_timeout_seconds": (10, 600),
+    "ai_text_concurrency": (1, 32),
+    "ai_image_concurrency": (1, 8),
+    "min_publish_score": (0, 100),
+    "web_news_max_age_hours": (1, 72),
+    "web_news_min_score": (40, 95),
+    "web_news_max_per_day": (1, 20),
+    "web_news_interval_seconds": (300, 3600),
+    "web_news_initial_delay_seconds": (0, 900),
+}
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", populate_by_name=True)
+    model_config = SettingsConfigDict(
+        env_file=".env", extra="ignore", populate_by_name=True, env_ignore_empty=True, hide_input_in_errors=True
+    )
 
     # --- Product -------------------------------------------------------------
     brand_name: str = "Auto Posting"
@@ -39,8 +58,8 @@ class Settings(BaseSettings):
     telegram_bot_token: str
     admin_user_id: int | None = None
     target_channel: str | None = None  # legacy: seeds the owner's first publication channel
-    telegram_concurrent_updates: int = Field(default=8, ge=1, le=64)
-    bot_chat_cleanup_hours: int = Field(default=24, ge=1, le=24 * 14)
+    telegram_concurrent_updates: int = 8
+    bot_chat_cleanup_hours: int = 24
 
     # --- Telegram reader (Telethon) -------------------------------------------
     telegram_api_id: int | None = None
@@ -62,10 +81,10 @@ class Settings(BaseSettings):
     openai_reasoning_effort: str = "low"
     openai_image_model: str = "gpt-image-2"
     openai_image_quality: str = "auto"
-    openai_timeout_seconds: float = Field(default=120.0, ge=10, le=600)
-    ai_text_concurrency: int = Field(default=4, ge=1, le=32)
-    ai_image_concurrency: int = Field(default=2, ge=1, le=8)
-    min_publish_score: int = Field(default=70, ge=0, le=100)
+    openai_timeout_seconds: float = 120.0
+    ai_text_concurrency: int = 4
+    ai_image_concurrency: int = 2
+    min_publish_score: int = 70
 
     # --- Publishing ----------------------------------------------------------------
     auto_publish: bool = False  # default mode for new workspaces
@@ -81,17 +100,32 @@ class Settings(BaseSettings):
     port: int = 8080
 
     # --- Web discovery -----------------------------------------------------------------
-    web_news_max_age_hours: float = Field(default=12, ge=1, le=72)
-    web_news_min_score: int = Field(default=62, ge=40, le=95)
-    web_news_max_per_day: int = Field(default=8, ge=1, le=20)
-    web_news_interval_seconds: int = Field(default=900, ge=300, le=3600)
-    web_news_initial_delay_seconds: int = Field(default=75, ge=0, le=900)
+    web_news_max_age_hours: float = 12
+    web_news_min_score: int = 62
+    web_news_max_per_day: int = 8
+    web_news_interval_seconds: int = 900
+    web_news_initial_delay_seconds: int = 75
 
     # --- Daily fixtures --------------------------------------------------------------
     daily_fixtures_time: str = "09:00"
 
     # --- Storage -----------------------------------------------------------------------
     database_path: str | None = None
+
+    @field_validator(*_LIMITS, mode="before")
+    @classmethod
+    def _clamp(cls, value, info: ValidationInfo):
+        """Out-of-range values are clamped: a typo in a variable must not stop the whole service."""
+        low, high = _LIMITS[info.field_name]
+        default = cls.model_fields[info.field_name].default
+        try:
+            number = float(str(value).strip())
+        except ValueError:
+            number = float(default)
+        if math.isnan(number):
+            number = float(default)
+        number = max(low, min(high, number))
+        return int(number) if isinstance(default, int) else number
 
     @field_validator("openai_api_key", "telegram_session", "telegram_session_file_b64", "app_secret", mode="before")
     @classmethod
@@ -183,10 +217,37 @@ def _volume_root() -> Path | None:
     return None
 
 
-# Database file names used by earlier releases. They are adopted (renamed) once so
-# existing production history is preserved after the rebrand.
+# Database files of earlier releases. They are *copied* on first start and never modified,
+# so rolling back to the previous release keeps working with its own data.
 _LEGACY_DB_NAMES = ("sports_news.db",)
 _LEGACY_RELATIVE_DB = Path("data/news.db")
+_SNAPSHOT_NAMES = ("autoposting.latest.db", "sports_news.latest.db")
+
+
+def _usable(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _copy_database(source: Path, destination: Path) -> None:
+    """Consistent SQLite copy (includes the WAL). The source file is left untouched."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp = destination.with_name(destination.name + ".importing")
+    temp.unlink(missing_ok=True)
+    src, dst = sqlite3.connect(source, timeout=30), sqlite3.connect(temp)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    os.replace(temp, destination)
+
+
+def _adopt(path: Path, candidates: list[Path]) -> None:
+    if path.exists():
+        return
+    source = next((item for item in candidates if _usable(item)), None)
+    if source is not None:
+        _copy_database(source, path)
 
 
 def resolve_database_path(settings: Settings) -> tuple[Path, bool]:
@@ -206,25 +267,18 @@ def resolve_database_path(settings: Settings) -> tuple[Path, bool]:
     elif root is not None:
         path = root / DEFAULT_DB_NAME
         persistent = True
-        if not path.exists():
-            for name in _LEGACY_DB_NAMES:
-                legacy = root / name
-                if legacy.exists():
-                    for suffix in ("", "-wal", "-shm"):
-                        src = Path(str(legacy) + suffix)
-                        if src.exists():
-                            os.replace(src, Path(str(path) + suffix))
-                    break
-            else:
-                if _LEGACY_RELATIVE_DB.exists():
-                    import shutil
-
-                    shutil.copy2(_LEGACY_RELATIVE_DB, path)
+        # Newest data first: live legacy file, then durable snapshots, then the old local file.
+        _adopt(
+            path,
+            [
+                *(root / name for name in _LEGACY_DB_NAMES),
+                *(root / "backups" / name for name in _SNAPSHOT_NAMES),
+                _LEGACY_RELATIVE_DB,
+            ],
+        )
     else:
         path = Path("data") / DEFAULT_DB_NAME
         persistent = False
-        if not path.exists() and _LEGACY_RELATIVE_DB.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(_LEGACY_RELATIVE_DB, path)
+        _adopt(path, [_LEGACY_RELATIVE_DB])
     path.parent.mkdir(parents=True, exist_ok=True)
     return path, persistent

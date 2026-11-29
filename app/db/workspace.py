@@ -349,9 +349,13 @@ class WorkspaceRepo:
                 "UPDATE user_targets SET title=? WHERE id=? AND user_id=?", (title.strip()[:160], int(target_id), int(user_id))
             )
         if signature_html is not None:
+            signature = safe_signature(signature_html)
+            if len(signature) > 1000:
+                # Cutting HTML could leave an open tag, and Telegram would refuse every post.
+                raise ValueError("Підпис задовгий (до 1000 символів разом з розміткою)")
             await self.db.execute(
                 "UPDATE user_targets SET signature_html=? WHERE id=? AND user_id=?",
-                (safe_signature(signature_html)[:1000] or None, int(target_id), int(user_id)),
+                (signature or None, int(target_id), int(user_id)),
             )
 
     async def set_default_target(self, user_id: int, target_id: int) -> None:

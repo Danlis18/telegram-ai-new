@@ -12,6 +12,7 @@ from app.core.text import plain
 from app.db import FeedbackRepo, WorkspaceRepo
 from app.services import imaging
 from app.services.ai.client import OpenAIRouter
+from app.services.ai.compositions import composition_for
 
 log = logging.getLogger(__name__)
 
@@ -92,16 +93,12 @@ class AIImages:
         )
 
         async def run(client):
-            upload = BytesIO(normalized)  # fresh stream per attempt (shared-key fallback retries)
-            upload.name = "source.jpg"
-            return await client.images.edit(
-                model=self.router.image_model,
-                image=upload,
-                prompt=prompt,
-                input_fidelity="high",
-                output_format="jpeg",
-                **self._quality(),
-            )
+            async def edit(**extra):
+                upload = BytesIO(normalized)  # fresh stream per attempt
+                upload.name = "source.jpg"
+                return await client.images.edit(model=self.router.image_model, image=upload, prompt=prompt, **extra)
+
+            return await self.router.with_optional(edit, "image_edit", input_fidelity="high", output_format="jpeg", **self._quality())
 
         try:
             result = await self.router.call(user_id, run, kind="image")
@@ -115,13 +112,16 @@ class AIImages:
 
     async def generate(self, user_id: int, context_html: str) -> bytes:
         prompt = (
-            _GENERATE_PROMPT + f" News context for scene selection only: {plain(context_html)[:900]}." + await self._owner_rules(user_id)
+            _GENERATE_PROMPT
+            + f" Composition: {composition_for(context_html)}. News context for scene selection only: {plain(context_html)[:900]}."
+            + await self._owner_rules(user_id)
         )
 
         async def run(client):
-            return await client.images.generate(
-                model=self.router.image_model, prompt=prompt, size="1536x1024", output_format="jpeg", **self._quality()
-            )
+            async def generate(**extra):
+                return await client.images.generate(model=self.router.image_model, prompt=prompt, size="1536x1024", **extra)
+
+            return await self.router.with_optional(generate, "image_generate", output_format="jpeg", **self._quality())
 
         try:
             result = await self.router.call(user_id, run, kind="image")

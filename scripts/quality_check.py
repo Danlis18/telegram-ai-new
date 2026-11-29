@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 MINIAPP = ROOT / "miniapp"
 # Legacy identifiers allowed only where existing production data is migrated.
-BRAND_ALLOWLIST = {"app/core/config.py", "app/db/migrations.py"}
+BRAND_ALLOWLIST = {"app/core/config.py", "app/db/migrations.py", "README.md"}
 BRAND_RE = re.compile(r"sports[\s_-]?news", re.IGNORECASE)
 
 

@@ -17,11 +17,17 @@ _AD_TAG_RE = re.compile(r"(?i)(#реклама|#промо|#promo|#advertising|#
 _URL_RE = re.compile(r"(?i)(https?://\S+|www\.\S+|t\.me/\S+|telegram\.me/\S+)")
 _BOOKMAKER_RE = re.compile(r"(?i)(bet\s*king|бет\s*кінг|беткінг)")
 
-# Russia-related content is never published (applies to every workspace).
+# Russia-related content is never published (applies to every workspace). Endings are listed
+# explicitly because a bare "росс"/"росі" stem would also match the surname Rossi (Россі, Росси).
 RUSSIA_RE = re.compile(
-    r"(?iu)\b(росі(?:я|ї|єю|ю)|російськ\w*|рф\b|russia\b|russian\w*|москв\w*|россия|российск\w*|"
-    r"russian premier league|zenit|spartak(?: moscow)?|cska(?: moscow)?|lokomotiv(?: moscow)?|dynamo moscow|"
-    r"rubin kazan|akhmat)\b"
+    r"(?iu)\b(?:росі(?:я|ї|ю|єю|йськ\w*|ян\w*)|росс(?:ия|ии|ию|ией|ийск\w*|иян\w*)|"
+    r"збірн\w*\s+росі\w*|сборн\w*\s+росси\w*|рф\b|москв\w*|московськ\w*|московск\w*|russia\b|russian\w*)"
+)
+# Club and city names are ambiguous in ordinary posts (CSKA Sofia, Spartak Trnava), so they
+# apply only to international feeds and fixtures, as in earlier releases.
+GEO_NAMES_RE = re.compile(
+    r"(?iu)\b(?:russian premier league|russia fnl|fnl(?: 2)?|zenit|spartak(?: moscow)?|cska(?: moscow)?|"
+    r"lokomotiv(?: moscow)?|dynamo moscow|rubin kazan|krasnodar|rostov|akhmat|sochi|sevastopol|yalta)\b"
 )
 _TZ_LABEL_RE = re.compile(
     r"(?iu)\s*\(?\s*(?:за\s+)?(?:московським|московским)\s+часом\s*\)?"
@@ -82,6 +88,11 @@ def advertising_reason(text: str) -> str | None:
     if _URL_RE.search(sanitize_source(text)):
         return "external link"
     return None
+
+
+def is_blocked_geo(text: str) -> bool:
+    """Stricter check for international feeds and fixtures: also blocks club and city names."""
+    return is_russia_related(text) or bool(GEO_NAMES_RE.search(text or ""))
 
 
 def is_russia_related(text: str) -> bool:

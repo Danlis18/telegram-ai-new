@@ -62,7 +62,7 @@ def post_actions(post: dict, *, has_photo: bool, has_edited: bool, multi_target:
         ]
     elif status == FAILED:
         rows += [
-            [Btn("↻ Повторити", callback_data=f"pubok:{pid}"), Btn("◷ Запланувати", callback_data=f"sch:{pid}")],
+            [Btn("↻ Повторити", callback_data=f"pub:{pid}"), Btn("◷ Запланувати", callback_data=f"sch:{pid}")],
             [Btn("✎ Текст", callback_data=f"ed:{pid}"), Btn("⌕ Джерело", callback_data=f"or:{pid}")],
         ]
     else:
