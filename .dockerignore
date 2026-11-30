@@ -3,7 +3,8 @@
 .venv
 venv
 tests
-scripts
+scripts/*
+!scripts/export_legacy_db.py
 legacy_ref
 data
 *.db

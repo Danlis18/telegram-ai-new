@@ -14,7 +14,7 @@ from app.core.timeutil import utc_now
 from app.db import PostsRepo, WorkspaceRepo
 from app.db.posts import ADVERTISING, AI_ERROR, DUPLICATE, RAW, READY, RECEIVED, REJECTED
 from app.services.ai.editor import AIEditor
-from app.services.policy import QuotaPolicy, advertising_reason, dedupe_key, is_near_duplicate, is_russia_related
+from app.services.policy import QuotaPolicy, advertising_reason, dedupe_key, is_blocked_geo, is_near_duplicate, is_russia_related
 
 log = logging.getLogger(__name__)
 MIN_TEXT_LENGTH = 25
@@ -47,6 +47,8 @@ class Candidate:
     # Web candidates have no source media: an image is produced after the text is approved.
     creative: Callable[[int, str], Awaitable[bytes]] | None = None
     extra_note: str = ""
+    # Text used for story comparison when ``text_html`` also contains instructions for the editor.
+    dedupe_text: str = ""
 
     @property
     def stored_original(self) -> str:
@@ -98,6 +100,7 @@ class Pipeline:
         if await self.posts.seen(user_id, original):
             return Outcome("seen")
         text = plain(candidate.text_html)
+        story = plain(candidate.dedupe_text) or text
 
         async def save(status: str, reason: str = "") -> Outcome:
             post_id = await self.posts.create(
@@ -106,7 +109,7 @@ class Pipeline:
                 source_message_id=candidate.message_id,
                 original_text=original,
                 status=status,
-                dedupe_key=dedupe_key(text),
+                dedupe_key=dedupe_key(story),
                 origin_url=candidate.origin_url,
             )
             log.info("Candidate %s/%s user=%s -> %s %s", candidate.source, candidate.message_id, user_id, status, reason)
@@ -116,10 +119,10 @@ class Pipeline:
             return await save(RAW, "short text")
         if reason := advertising_reason(text):
             return await save(ADVERTISING, reason)
-        if is_russia_related(text):
+        if is_blocked_geo(text) if candidate.source.startswith("web:") else is_russia_related(text):
             return await save(REJECTED, "editorial geo filter")
         recent = await self.posts.recent_texts(user_id, utc_now() - DEDUPE_WINDOW)
-        if is_near_duplicate(text, [row.get("dedupe_key") or "" for row in recent]):
+        if is_near_duplicate(story, [row.get("dedupe_key") or "" for row in recent]):
             return await save(DUPLICATE, "same story already received")
 
         outcome = await save(RECEIVED)
@@ -139,7 +142,7 @@ class Pipeline:
             post_id,
             rewritten_text=result.text,
             score=result.score,
-            status=READY if ready else REJECTED,
+            status=RECEIVED if ready else REJECTED,  # READY is set by deliver_ready once the media is stored
             last_error=None if ready else result.reason[:500],
         )
         if not ready:
@@ -150,8 +153,8 @@ class Pipeline:
             await self.actions.deliver_ready(user_id, post_id, candidate)
         except Exception as exc:
             # Without a delivered card the post has no stored media: keep it out of the publishable queue.
-            await self.posts.update(
-                user_id, post_id, status=AI_ERROR, last_error=f"Картку не доставлено: {type(exc).__name__}: {exc}"[:500]
+            await self.posts.transition(
+                user_id, post_id, (RECEIVED,), AI_ERROR, last_error=f"Картку не доставлено: {type(exc).__name__}: {exc}"[:500]
             )
             log.exception("Delivering post=%s to user=%s failed", post_id, user_id)
             return Outcome(AI_ERROR, post_id, str(exc))

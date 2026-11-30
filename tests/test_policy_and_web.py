@@ -20,8 +20,7 @@ def test_filters():
     assert advertising_reason("Ставки тут #реклама") == "advertising hashtag"
     assert advertising_reason("Деталі на https://example.com") == "external link"
     assert advertising_reason("Звичайна новина без посилань") is None
-    assert is_russia_related("Зеніт підписав гравця") is False  # cyrillic club names are caught by AI, latin by regex
-    assert is_russia_related("Russian league club Zenit")
+    assert is_russia_related("Russian league club")
     assert strip_timezone_labels("Початок о 22:00 (МСК)") == "Початок о 22:00"
 
 

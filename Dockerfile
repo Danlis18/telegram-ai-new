@@ -14,6 +14,7 @@ COPY --from=build /venv /venv
 WORKDIR /app
 COPY app ./app
 COPY miniapp ./miniapp
+COPY scripts/export_legacy_db.py ./scripts/export_legacy_db.py
 # Runs as root on purpose: Railway mounts volumes root-owned, and the database lives on /data.
 EXPOSE 8080
 CMD ["python", "-m", "app"]

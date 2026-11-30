@@ -80,7 +80,7 @@ class CardService:
         Returns the file ids of the uploaded media (empty when reusing stored media).
         """
         stored = await self.posts.media(int(post["id"]))
-        text, keyboard = await self.render(user_id, post, stored)
+        text, keyboard = await self.render(user_id, post, stored or [{"media_type": kind} for kind, _ in uploads or ()])
         items: list[tuple[str, object]] = (
             [(kind, data) for kind, data in uploads]
             if uploads
@@ -142,7 +142,13 @@ class CardService:
         except BadRequest as exc:
             if "not modified" not in str(exc).lower():
                 log.info("Card %s cannot be edited (%s); sending a fresh one", post_id, exc)
-                await self.send(user_id, post)
+                try:
+                    await self.send(user_id, post)
+                except TelegramError:
+                    log.warning("Card %s cannot be sent to user %s", post_id, user_id, exc_info=True)
+        except TelegramError:
+            # A card is only a view: failing to redraw it must not fail the action that changed the post.
+            log.warning("Card %s of user %s cannot be refreshed", post_id, user_id, exc_info=True)
 
     async def show_markup(self, user_id: int, post_id: int, keyboard: InlineKeyboardMarkup) -> None:
         card = await self.posts.card(post_id)
@@ -160,17 +166,14 @@ class CardService:
             return {}
         text, keyboard = await self.render(user_id, post, media)
         result: dict[int, str] = {}
-        if card and card["kind"] == "media" and len(media) == 1 and 0 in replacements:
+        if len(media) == 1:
+            # Telegram media groups need at least two items, so a single photo has its own path.
             item = media[0]
-            message = await self.bot.edit_message_media(
-                input_media(item["media_type"], replacements[0], caption=truncate_html_caption(text)),
-                chat_id=card["chat_id"],
-                message_id=card["message_id"],
-                reply_markup=keyboard,
-            )
-            if isinstance(message, Message):
-                result[0] = sent_file_id(message, item["media_type"])
-            return result
+            data = replacements.get(item["position"])
+            if data is None:
+                return {}
+            message = await self._replace_single(user_id, post_id, card, item["media_type"], data, text, keyboard)
+            return {item["position"]: sent_file_id(message, item["media_type"])}
         # Album / text card: upload a fresh media set, drop the old one, keep the card.
         values = [replacements.get(m["position"], m.get("edited_file_id") or m["original_file_id"]) for m in media]
         sent = list(await self.bot.send_media_group(user_id, [input_media(m["media_type"], v) for m, v in zip(media, values, strict=True)]))
@@ -186,6 +189,31 @@ class CardService:
             )
         await self._track(user_id, sent)
         return result
+
+    async def _replace_single(
+        self, user_id: int, post_id: int, card: dict | None, kind: str, data: bytes, text: str, keyboard: InlineKeyboardMarkup
+    ) -> Message:
+        is_media_card = bool(card) and card["kind"] == "media"
+        media_ids = (card or {}).get("media_message_ids") or []
+        message_id = card["message_id"] if is_media_card else (media_ids[0] if media_ids else None)
+        if card and message_id:
+            try:
+                edited = await self.bot.edit_message_media(
+                    input_media(kind, data, caption=truncate_html_caption(text) if is_media_card else None),
+                    chat_id=card["chat_id"],
+                    message_id=message_id,
+                    reply_markup=keyboard if is_media_card else None,
+                )
+                if not isinstance(edited, bool):
+                    return edited
+            except BadRequest as exc:
+                log.info("Photo of post %s cannot be replaced in place (%s); uploading it again", post_id, exc)
+        sender = self.bot.send_video if kind == "video" else self.bot.send_photo
+        message = await sender(user_id, file_value(kind, data))
+        if card and not is_media_card:
+            await self.posts.set_card(post_id, card["chat_id"], card["message_id"], kind="text", media_message_ids=[message.message_id])
+        await self._track(user_id, [message])
+        return message
 
     async def notify(self, user_id: int, text: str, keyboard: InlineKeyboardMarkup | None = None) -> Message | None:
         try:

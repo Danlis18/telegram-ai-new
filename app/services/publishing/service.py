@@ -1,9 +1,10 @@
 """Single publication path for every trigger (button, Mini App, schedule, auto mode, fixtures).
 
-Guarantees:
-* a post is published at most once (atomic ``claim`` before sending);
-* Premium account first, Bot API fallback when the account cannot write to the channel;
-* transient failures are retried with backoff, permanent ones end in ``failed`` with a readable error;
+Rules:
+* a post is claimed atomically before sending, and every other status change is conditional;
+* automatic retries happen only when it is certain that nothing reached the channel. A lost
+  response is ambiguous, so the post ends in ``failed`` and a person decides;
+* Premium account first; Bot API is used when Premium is not configured or cannot write to the channel;
 * "add to queue" places posts into the next free slot per channel instead of publishing in bursts.
 """
 
@@ -15,15 +16,21 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from telegram.error import NetworkError, RetryAfter, TimedOut
-
 from app.core.config import Settings
 from app.core.timeutil import from_db, to_db, utc_now
 from app.db import PostsRepo, WorkspaceRepo
 from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
 from app.services.policy import current_period
 from app.services.publishing.formatter import render_post
-from app.services.publishing.senders import BotSender, OutgoingMedia, PremiumSender, WriteForbidden
+from app.services.publishing.senders import (
+    BotSender,
+    OutgoingMedia,
+    PartiallySent,
+    PremiumSender,
+    WriteForbidden,
+    is_permanent,
+    retry_delay,
+)
 
 log = logging.getLogger(__name__)
 
@@ -40,19 +47,20 @@ class PublishOutcome:
     error: str = ""
     already: bool = False
     retry_at: datetime | None = None
+    uncertain: bool = False  # the post may already be in the channel
 
 
 Listener = Callable[[int, dict, PublishOutcome], Awaitable[None]]
 
 
-def _transient(exc: BaseException) -> bool:
-    name = type(exc).__name__
-    return isinstance(exc, RetryAfter | TimedOut | NetworkError | ConnectionError | asyncio.TimeoutError) or name in {
-        "FloodWaitError",
-        "ServerError",
-        "RPCError",
-        "TimeoutError",
-    }
+def explain(exc: BaseException) -> tuple[str, bool]:
+    """``(message for the user, may already be in the channel)``."""
+    detail = f"{type(exc).__name__}: {str(exc)[:500]}"
+    if isinstance(exc, PartiallySent):
+        return f"Пост вийшов частково. Перевір канал, перш ніж повторювати. {detail}", True
+    if is_permanent(exc) or isinstance(exc, WriteForbidden) or retry_delay(exc) is not None:
+        return detail, False
+    return f"Telegram не підтвердив публікацію: пост міг вийти. Перевір канал, перш ніж повторювати. {detail}", True
 
 
 class PublishingService:
@@ -92,7 +100,8 @@ class PublishingService:
         if not target:
             outcome = PublishOutcome(False, post_id, error="Не налаштовано канал публікації")
             await self.posts.mark_failed(user_id, post_id, outcome.error)
-            await self._emit(user_id, row, outcome) if notify else None
+            if notify:
+                await self._emit(user_id, row, outcome)
             return outcome
 
         ref = str(target["channel_ref"])
@@ -105,17 +114,18 @@ class PublishingService:
         try:
             via, message_ids = await self._send(ref, text, media)
         except Exception as exc:
-            error = f"{type(exc).__name__}: {str(exc)[:600]}"
+            error, uncertain = explain(exc)
             attempts = int(row.get("publish_attempts") or 1)
             retry_at = None
-            if _transient(exc) and attempts < MAX_ATTEMPTS:
-                wait = int(getattr(exc, "retry_after", 0) or getattr(exc, "seconds", 0) or 60 * attempts)
-                retry_at = utc_now() + timedelta(seconds=min(max(wait, 30), 900))
-            await self.posts.mark_failed(user_id, post_id, error, retry_at=retry_at)
+            wait = retry_delay(exc)
+            if wait is not None and attempts < MAX_ATTEMPTS:
+                retry_at = utc_now() + timedelta(seconds=max(wait, 30))
+            sent_ids = exc.message_ids if isinstance(exc, PartiallySent) else None
+            await self.posts.mark_failed(user_id, post_id, error, retry_at=retry_at, message_ids=sent_ids)
             if retry_at:
                 self.schedule_changed.set()
             log.warning("Publish failed post=%s user=%s retry_at=%s: %s", post_id, user_id, retry_at, error)
-            outcome = PublishOutcome(False, post_id, target=title, error=error, retry_at=retry_at)
+            outcome = PublishOutcome(False, post_id, target=title, error=error, retry_at=retry_at, uncertain=uncertain)
             if notify and not retry_at:
                 await self._emit(user_id, row, outcome)
             return outcome
@@ -128,7 +138,10 @@ class PublishingService:
         return outcome
 
     async def _send(self, ref: str, text: str, media: list[OutgoingMedia]) -> tuple[str, list[int]]:
-        if self.premium.online:
+        if self.premium.configured:
+            # An offline account raises NotSent and is retried: silently switching to the bot
+            # would publish the post without its Premium emoji.
+            await self.premium.ensure_online()
             try:
                 return self.premium.via, await self.premium.send(ref, text, media)
             except WriteForbidden as exc:
@@ -148,17 +161,16 @@ class PublishingService:
     async def schedule(self, user_id: int, post_id: int, when: datetime) -> datetime:
         if when <= utc_now() + timedelta(seconds=30):
             raise ValueError("Час публікації має бути в майбутньому")
-        row = await self.posts.get(user_id, post_id)
-        if not row or row["status"] not in (READY, SCHEDULED, FAILED):
+        moved = await self.posts.transition(
+            user_id, post_id, (READY, SCHEDULED, FAILED), SCHEDULED, scheduled_at=to_db(when), last_error=None, publish_attempts=0
+        )
+        if not moved:
             raise ValueError("Цей пост не можна запланувати")
-        await self.posts.update(user_id, post_id, status=SCHEDULED, scheduled_at=to_db(when), last_error=None)
         self.schedule_changed.set()
         return when
 
     async def unschedule(self, user_id: int, post_id: int) -> None:
-        row = await self.posts.get(user_id, post_id)
-        if row and row["status"] == SCHEDULED:
-            await self.posts.update(user_id, post_id, status=READY, scheduled_at=None)
+        if await self.posts.transition(user_id, post_id, (SCHEDULED,), READY, scheduled_at=None, publish_attempts=0):
             self.schedule_changed.set()
 
     async def next_slot(self, user_id: int, post: dict, now: datetime | None = None) -> datetime:
@@ -192,9 +204,6 @@ class PublishScheduler:
         self.posts = posts
 
     async def run(self) -> None:
-        recovered = await self.posts.recover_interrupted()
-        if recovered:
-            log.warning("Marked %d interrupted publications as failed", recovered)
         while True:
             self.service.schedule_changed.clear()
             for row in await self.posts.due(utc_now()):

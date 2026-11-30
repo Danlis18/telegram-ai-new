@@ -416,7 +416,8 @@ def create_app(services) -> FastAPI:
 
     @app.post("/api/channels/targets")
     async def add_target(body: NewTargetBody, uid: int = Depends(current_user)):
-        return {"id": await s.workspace.add_target(uid, body.channel_ref, body.title)}
+        channel = await s.channel_access.verify(uid, body.channel_ref, body.title)
+        return {"id": await s.workspace.add_target(uid, channel.ref, channel.title)}
 
     @app.patch("/api/channels/targets/{target_id}")
     async def patch_target(target_id: int, body: TargetPatchBody, uid: int = Depends(current_user)):
@@ -490,6 +491,14 @@ class ApiServer:
         self._server = _EmbeddedServer(config)
         self._task = asyncio.create_task(self._server.serve(), name="http-api")
         self.services.health.mark("api", "online", f"port {self.services.settings.port}")
+        self._task.add_done_callback(self._on_exit)
+
+    def _on_exit(self, task: asyncio.Task) -> None:
+        if self._server is None or self._server.should_exit:
+            return
+        reason = "cancelled" if task.cancelled() else repr(task.exception() or "server exited")
+        log.error("HTTP API stopped: %s", reason)
+        self.services.health.mark("api", "error", reason)
 
     async def stop(self) -> None:
         if self._server is not None:

@@ -57,4 +57,4 @@ async def test_card_render_is_valid_html(repos):
     text, keyboard = await cards.render(OWNER, await posts.get(OWNER, post_id), [])
     assert_telegram_html(text)
     assert "[ERROR]" in text and "post#" in text and "Канал &lt;1&gt;" in text
-    assert any(button.callback_data == f"pubok:{post_id}" for row in keyboard.inline_keyboard for button in row)
+    assert any(button.callback_data == f"pub:{post_id}" for row in keyboard.inline_keyboard for button in row)

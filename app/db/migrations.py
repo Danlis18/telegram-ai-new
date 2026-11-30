@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
+from app.core.timeutil import utc_now
 from app.db.database import Database, Transaction
 
 log = logging.getLogger(__name__)
@@ -263,10 +265,17 @@ MIGRATIONS: tuple[Migration, ...] = (_m001_baseline, _m002_platform)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
-async def migrate(db: Database) -> int:
+async def migrate(db: Database, backup_dir: Path | None = None) -> int:
+    """Upgrade the schema. An existing database is copied to ``backup_dir`` first."""
     current = int(await db.fetchval("PRAGMA user_version", default=0))
     if current > SCHEMA_VERSION:
         raise RuntimeError(f"Database schema v{current} is newer than this build (v{SCHEMA_VERSION})")
+    has_data = bool(await db.fetchval("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1"))
+    if current < SCHEMA_VERSION and has_data and backup_dir is not None:
+        # No backup, no migration: a failure here stops startup before anything is changed.
+        destination = backup_dir / f"{db.path.stem}.before-v{SCHEMA_VERSION}-{utc_now():%Y%m%d-%H%M%S}.db"
+        await db.backup_to(destination)
+        log.info("Pre-migration backup saved to %s", destination)
     for version in range(current + 1, SCHEMA_VERSION + 1):
         migration = MIGRATIONS[version - 1]
         async with db.transaction() as tx:

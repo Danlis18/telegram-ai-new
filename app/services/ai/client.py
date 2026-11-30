@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 
 from app.core.config import Settings
 from app.core.security import SecretBox
@@ -40,6 +40,7 @@ class OpenAIRouter:
         self.feedback = feedback
         self.secrets = secrets
         self._clients: dict[str, AsyncOpenAI] = {}
+        self._unsupported: set[tuple[str, str]] = set()
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(settings.openai_timeout_seconds, connect=15),
             limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
@@ -80,6 +81,20 @@ class OpenAIRouter:
                     return await fn(self._client(shared))
                 raise
 
+    async def with_optional(self, call: Callable[..., Awaitable[T]], scope: str, **optional: Any) -> T:
+        """Call with optional parameters, dropping (and remembering) the ones this model rejects."""
+        active = {k: v for k, v in optional.items() if (scope, k) not in self._unsupported}
+        while True:
+            try:
+                return await call(**active)
+            except BadRequestError as exc:
+                rejected = next((k for k in active if k in str(exc)), None)
+                if rejected is None:
+                    raise
+                log.warning("OpenAI model does not support %r for %s; continuing without it", rejected, scope)
+                self._unsupported.add((scope, rejected))
+                active.pop(rejected)
+
     async def validate_key(self, key: str) -> None:
         key = (key or "").strip()
         if len(key) < 20 or not key.startswith("sk-"):
@@ -87,7 +102,10 @@ class OpenAIRouter:
         probe = AsyncOpenAI(api_key=key, http_client=self._http, max_retries=0)
         try:
             # A tiny Responses call proves the key has usable credits, not just valid syntax.
-            await probe.responses.create(model=self.settings.openai_model, input="OK", max_output_tokens=16, **self.reasoning())
+            async def ping(**extra):
+                return await probe.responses.create(model=self.settings.openai_model, input="OK", max_output_tokens=16, **extra)
+
+            await self.with_optional(ping, "text", **self.reasoning())
         except Exception as exc:
             if quota_exhausted(exc):
                 raise ValueError("Ключ правильний, але на OpenAI API немає credits") from exc

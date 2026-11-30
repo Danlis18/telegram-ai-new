@@ -27,6 +27,7 @@ from app.services.actions import PostActions
 from app.services.ai.client import OpenAIRouter
 from app.services.ai.editor import AIEditor
 from app.services.ai.images import AIImages
+from app.services.channel_access import ChannelAccess
 from app.services.emoji import EmojiService
 from app.services.pipeline import Pipeline
 from app.services.policy import QuotaPolicy
@@ -63,6 +64,7 @@ class Services:
     publishing: PublishingService
     scheduler: PublishScheduler
     cards: CardService
+    channel_access: ChannelAccess
     actions: PostActions
     pipeline: Pipeline
     reader: TelegramReader
@@ -83,7 +85,7 @@ async def build_services(settings: Settings) -> Services:
     db_path, persistent = resolve_database_path(settings)
     db = Database(db_path)
     await db.connect()
-    version = await migrate(db)
+    version = await migrate(db, db_path.parent / "backups")
     health.mark("storage", ONLINE if persistent else WARNING, f"schema v{version}", persistent=persistent, database=db_path.name)
 
     workspace = WorkspaceRepo(
@@ -135,6 +137,7 @@ async def build_services(settings: Settings) -> Services:
         publishing=publishing,
         scheduler=PublishScheduler(publishing, posts),
         cards=cards,
+        channel_access=ChannelAccess(settings, bot),
         actions=actions,
         pipeline=pipeline,
         reader=None,
@@ -151,6 +154,11 @@ async def build_services(settings: Settings) -> Services:
             await workspace.add_target(settings.admin_user_id, settings.target_channel)
         except ValueError:
             log.warning("TARGET_CHANNEL=%r is not a valid channel reference", settings.target_channel)
+    # Once per process, before anything can publish: a supervised scheduler restart must not
+    # touch a publication that another task is sending right now.
+    recovered = await posts.recover_interrupted()
+    if recovered:
+        log.warning("Marked %d interrupted publications as failed", recovered)
     rotated = await ai.rotate_encryption()
     if rotated:
         log.info("Re-encrypted %d workspace API keys with APP_SECRET", rotated)

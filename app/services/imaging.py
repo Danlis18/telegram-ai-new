@@ -107,6 +107,14 @@ def _brand(data: bytes, logo: bytes | None, template: bytes | None) -> bytes:
     return _jpeg(image)
 
 
+def _has_transparency(data: bytes) -> bool:
+    return _open(data, "template").convert("RGBA").getchannel("A").getextrema()[0] < 250
+
+
+async def has_transparency(data: bytes) -> bool:
+    return await asyncio.to_thread(_has_transparency, data)
+
+
 async def normalize(data: bytes) -> bytes:
     return await asyncio.to_thread(_normalize, data)
 

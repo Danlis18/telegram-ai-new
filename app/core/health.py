@@ -51,8 +51,9 @@ class HealthRegistry:
                 self.mark(name, RUNNING, detail)
                 try:
                     await factory()
-                    self.mark(name, STOPPED, "worker exited")
-                    return
+                    if self._services[name].get("status") == RUNNING:
+                        self.mark(name, STOPPED, "worker exited")
+                    return  # a status set by the worker itself (error, not configured) stays visible
                 except asyncio.CancelledError:
                     self.mark(name, STOPPED, "cancelled")
                     raise
