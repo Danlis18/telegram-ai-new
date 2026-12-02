@@ -10,92 +10,20 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">&gt;_</span><span><span class="path">~/</span><span id="brandName">auto_posting</span><span class="cursor"></span></span></div>
-    <button id="statusPill" class="pill" type="button" data-nav="settings"><i class="dot"></i><span>connecting</span></button>
+    <div class="brand"><span class="prompt" aria-hidden="true">&gt;_</span><span id="brandName">Auto Posting</span></div>
+    <button id="status" class="status" type="button" data-action="page" data-page="system"><i class="dot"></i><span>з’єднання…</span></button>
   </header>
 
-  <main>
-    <section class="screen active" data-screen="home">
-      <div class="grid stats">
-        <button class="stat" data-nav="queue" data-tab="ready"><b id="sReady">0</b><span>Готові</span></button>
-        <button class="stat" data-nav="queue" data-tab="scheduled"><b id="sScheduled">0</b><span>У плані</span></button>
-        <div class="stat"><b id="sPublished">0</b><span>Опубліковано</span></div>
-        <button class="stat warn hidden" id="sFailedBox" data-nav="queue" data-tab="failed"><b id="sFailed">0</b><span>Помилки</span></button>
-      </div>
-      <div id="onboarding" class="card notice hidden">
-        <b>Почни з каналів</b>
-        <p>Додай канал публікації та джерела новин — і готові пости почнуть з’являтися тут.</p>
-        <button class="btn primary" data-nav="channels">Налаштувати канали</button>
-      </div>
-      <div class="section-head"><h2>Готові до публікації</h2><button class="link" data-nav="queue" data-tab="ready">Усі</button></div>
-      <div id="homeQueue" class="list"></div>
-      <div class="section-head"><h2>Активність · 7 днів</h2></div>
-      <div class="card"><div id="analytics" class="chart"></div>
-        <div class="legend"><span><i class="all"></i>отримано</span><span><i></i>опубліковано</span></div></div>
-    </section>
-
-    <section class="screen" data-screen="queue">
-      <div class="tabs" id="queueTabs">
-        <button data-tab="ready" class="active">Готові</button>
-        <button data-tab="scheduled">План</button>
-        <button data-tab="failed">Помилки</button>
-        <button data-tab="archive">Архів</button>
-      </div>
-      <div id="queueList" class="list"></div>
-    </section>
-
-    <section class="screen" data-screen="channels">
-      <div class="section-head"><h2>Канали публікації</h2><button class="link" data-action="target-add">+ Додати</button></div>
-      <div id="targetsList" class="list"></div>
-      <div class="section-head"><h2>Джерела</h2><button class="link" data-action="source-add">+ Додати</button></div>
-      <div id="sourcesList" class="list"></div>
-    </section>
-
-    <section class="screen" data-screen="settings">
-      <div class="card">
-        <h3>Автоматизація</h3>
-        <label class="row"><span>Автопублікація<small>Готові пости стають у чергу самі</small></span><input type="checkbox" data-setting="publish_mode"></label>
-        <label class="row"><span>Автообробка фото<small>AI прибирає чужі водяні знаки</small></span><input type="checkbox" data-setting="photo_edit_mode"></label>
-        <label class="row"><span>Збір з джерел<small>Вимкни, щоб поставити на паузу</small></span><input type="checkbox" data-setting="processing_paused" data-inverse></label>
-        <label class="row"><span>Лише пости з медіа<small>Пропускати текстові пости джерел</small></span><input type="checkbox" data-setting="require_media"></label>
-      </div>
-      <div class="card">
-        <h3>Ліміти та інтервали</h3>
-        <div id="quotaList"></div>
-      </div>
-      <div class="card">
-        <h3>AI-редактор</h3>
-        <button class="row action" data-action="prompt" data-key="channel_topic"><span>Тематика каналу<small id="pTopic">—</small></span><i>›</i></button>
-        <button class="row action" data-action="prompt" data-key="text_prompt_custom"><span>Правила тексту<small id="pText">—</small></span><i>›</i></button>
-        <button class="row action" data-action="prompt" data-key="emoji_prompt_custom"><span>Правила emoji<small id="pEmoji">—</small></span><i>›</i></button>
-        <button class="row action" data-action="prompt" data-key="image_prompt_custom"><span>Правила фото<small id="pImage">—</small></span><i>›</i></button>
-        <button class="row action" data-action="api-key"><span>OpenAI ключ<small id="pKey">—</small></span><i>›</i></button>
-      </div>
-      <div class="card">
-        <h3>Зовнішні джерела</h3>
-        <label class="row"><span>Web-новини (RSS)<small>Новини світових спортивних медіа</small></span><input type="checkbox" data-setting="web_sources_enabled"></label>
-        <label class="row"><span>Щоденні топ-матчі<small>Окремий пост з розкладом дня</small></span><input type="checkbox" data-setting="daily_fixtures_enabled"></label>
-        <div class="row"><span>Мін. WebRank</span><div class="stepper" data-step-setting="web_min_score" data-step="5"></div></div>
-        <div class="row"><span>Web-постів на день</span><div class="stepper" data-step-setting="web_max_per_day" data-step="1"></div></div>
-      </div>
-      <div class="card">
-        <h3>Система</h3>
-        <div id="systemList"></div>
-      </div>
-    </section>
-  </main>
+  <main id="screen" aria-live="polite"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></main>
 
   <nav class="tabbar">
-    <button data-nav="home" class="active"><span>⌂</span>огляд</button>
-    <button data-nav="queue"><span>≡</span>черга<i id="queueBadge" class="badge hidden"></i></button>
-    <button data-nav="channels"><span>⇄</span>канали</button>
-    <button data-nav="settings"><span>⚙</span>config</button>
+    <button type="button" data-tab="posts" aria-current="page"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>Пости<b id="badgePosts" class="badge" hidden></b></button>
+    <button type="button" data-tab="plan"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>План<b id="badgePlan" class="badge" hidden></b></button>
+    <button type="button" data-tab="channels"><svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>Канали</button>
+    <button type="button" data-tab="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>Налаштування</button>
   </nav>
 
-  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
-    <div class="sheet-backdrop" data-action="close-sheet"></div>
-    <div class="sheet-body"><div class="handle" id="sheetTitle" data-title="post.log"></div><div id="sheetContent"></div></div>
-  </div>
-  <div id="toast" class="toast hidden" role="status"></div>
+  <div id="layers"></div>
+  <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

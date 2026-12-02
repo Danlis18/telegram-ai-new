@@ -1,11 +1,11 @@
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from telegram.error import BadRequest, RetryAfter
 
 from app.core.config import Settings
-from app.core.timeutil import utc_now
+from app.core.timeutil import to_db, utc_now
 from app.services.publishing.senders import WriteForbidden
 from app.services.publishing.service import PublishingService
 
@@ -92,7 +92,7 @@ async def test_schedule_and_queue_slots(repos, settings):
     service = PublishingService(settings, posts, workspace, FakeSender("bot"), FakeSender("p", online=False))
     with pytest.raises(ValueError):
         await service.schedule(OWNER, first, utc_now() - timedelta(minutes=1))
-    when = await service.schedule(OWNER, first, utc_now() + timedelta(hours=2))
+    when = await service.schedule(OWNER, first, utc_now() + timedelta(minutes=20))
     assert (await posts.get(OWNER, first))["status"] == "scheduled"
     second = await posts.create(OWNER, source="src", source_message_id=2, original_text="другий", status="ready")
     slot = await service.next_slot(OWNER, await posts.get(OWNER, second))
@@ -107,3 +107,38 @@ async def test_interrupted_publications_are_not_retried(repos):
     assert await posts.claim(OWNER, post_id)
     assert await posts.recover_interrupted() == 1
     assert (await posts.get(OWNER, post_id))["status"] == "failed"
+
+
+async def test_queue_uses_the_first_free_gap_of_the_same_channel(repos):
+    """Before: one post planned for next week moved the whole queue behind it."""
+    workspace, posts, _ = repos
+    await workspace.add_target(OWNER, "@main", "Main")
+    other = await workspace.add_target(OWNER, "@other", "Other")
+    for key in ("morning", "day", "evening"):
+        await workspace.set_setting(OWNER, f"quota_delay_{key}", 60)
+    service = PublishingService(Settings(telegram_bot_token="1:x"), posts, workspace, FakeSender("bot"), FakeSender("p", online=False))
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+
+    async def plan(hours, target_id=None):
+        post_id = await posts.create(OWNER, source="s", source_message_id=1, original_text=f"{hours} {target_id}", status="scheduled")
+        await posts.update(OWNER, post_id, scheduled_at=to_db(now + timedelta(hours=hours)), target_id=target_id)
+        return post_id
+
+    async def slot(post=None):
+        return (await service.next_slot(OWNER, post or {"source": "s"}, now) - now).total_seconds() / 3600
+
+    assert await slot() == 0
+    await plan(24 * 7)
+    assert await slot() == 0, "a post of next week does not hold the queue"
+    await plan(0.5, target_id=other)
+    assert await slot() == 0, "another channel does not matter"
+    first = await plan(0.5)
+    assert await slot() == 1.5
+    await plan(5)
+    assert await slot() == 1.5, "the gap before the next post is used"
+    await plan(2.2)
+    assert await slot() == 3.2, "a gap too narrow for the interval on both sides is skipped"
+    assert await slot({"id": first, "source": "s"}) == 0, "a post does not wait for itself"
+    sent = await posts.create(OWNER, source="s", source_message_id=2, original_text="sent", status="published")
+    await posts.update(OWNER, sent, published_at=to_db(now - timedelta(minutes=45)), published_target="@main")
+    assert await slot({"id": first, "source": "s"}) == 0.25

@@ -1,167 +1,202 @@
-"""Inline keyboards in a terminal style: monochrome glyphs, ``[■]`` toggles, ``./command`` labels.
+"""Keyboards of the bot.
 
-Callback data is short and namespaced: ``<action>:<args>``.
+Callback data is short and namespaced: ``<action>:<args>``. Green marks the one main action
+of a screen, red marks the actions that remove something.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
+from telegram import (
+    ChatAdministratorRights,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    KeyboardButtonRequestChat,
+    KeyboardButtonRequestUsers,
+    ReplyKeyboardMarkup,
+    WebAppInfo,
+)
 from telegram import InlineKeyboardButton as Btn
-from telegram import InlineKeyboardMarkup, WebAppInfo
+from telegram.constants import KeyboardButtonStyle
 
-from app.db.posts import FAILED, READY, SCHEDULED
-from app.db.workspace import PERIODS
+from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
 
-SCHEDULE_PRESETS = ((30, "+30m"), (60, "+1h"), (180, "+3h"), (360, "+6h"))
+NAV_POSTS, NAV_MENU = "▶ Пости", "≡ Меню"
+PICK_CANCEL = "✕ Скасувати"
+PICK_CHANNEL, PICK_GROUP, PICK_SOURCE, PICK_USER = 1, 2, 3, 4  # request ids of Telegram's native pickers
+SCHEDULE_PRESETS = ((30, "30 хв"), (60, "1 год"), (180, "3 год"), (360, "6 год"))
+
+Rows = list[list[Btn]]
 
 
-def markup(rows: list[list[Btn]]) -> InlineKeyboardMarkup:
+def markup(rows: Rows) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([row for row in rows if row])
 
 
-def back(target: str = "m", label: str = "‹ cd ..") -> list[Btn]:
+def button(text: str, data: str) -> Btn:
+    return Btn(text, callback_data=data)
+
+
+def main(text: str, data: str) -> Btn:
+    return Btn(text, callback_data=data, style=KeyboardButtonStyle.SUCCESS)
+
+
+def danger(text: str, data: str) -> Btn:
+    return Btn(text, callback_data=data, style=KeyboardButtonStyle.DANGER)
+
+
+def webapp(text: str, url: str) -> Btn:
+    return Btn(text, web_app=WebAppInfo(url=url))
+
+
+def back(target: str = "m", label: str = "‹ Назад") -> list[Btn]:
     return [Btn(label, callback_data=target)]
 
 
 def toggle(on: bool, label: str) -> str:
-    return f"[{'■' if on else ' '}] {label}"
+    return f"{'☑' if on else '☐'} {label}"
 
 
-def main_menu(*, owner: bool, miniapp_url: str | None, counts: dict[str, int] | None = None) -> InlineKeyboardMarkup:
-    counts = counts or {}
-    ready = counts.get("ready", 0)
-    rows = [
-        [Btn(f"▸ Черга [{ready}]", callback_data="q"), Btn(f"◷ План [{counts.get('scheduled', 0)}]", callback_data="q:s")],
-        [Btn("⇄ Канали", callback_data="ch"), Btn("⚙ Автоматизація", callback_data="set")],
-        [Btn("◈ AI і фото", callback_data="ai"), Btn("⌁ Зовнішні джерела", callback_data="ext")],
-        [Btn("⏱ Ліміти", callback_data="qt"), Btn("▤ Статистика", callback_data="st")],
-        [Btn("▣ Архів", callback_data="a"), Btn("? help", callback_data="help")],
-    ]
-    if counts.get("failed"):
-        rows.insert(1, [Btn(f"✕ Помилки публікації [{counts['failed']}]", callback_data="q:f")])
-    if owner:
-        rows.append([Btn("⚇ Користувачі", callback_data="us")])
-    if miniapp_url:
-        rows.append([Btn(">_ Відкрити Mini App", web_app=WebAppInfo(url=miniapp_url))])
-    return markup(rows)
+def choice(selected: bool, label: str) -> str:
+    return f"{'●' if selected else '○'} {label}"
 
 
-def post_actions(post: dict, *, has_photo: bool, has_edited: bool, multi_target: bool) -> InlineKeyboardMarkup:
+def stepper(label: str, less: str, more: str) -> list[Btn]:
+    return [button("−", less), button(label, "noop"), button("+", more)]
+
+
+# ---- keyboards under the input field -------------------------------------------------------
+def navigation() -> ReplyKeyboardMarkup:
+    """Always visible, so the menu never has to be searched for among the post cards."""
+    return ReplyKeyboardMarkup([[NAV_POSTS, NAV_MENU]], resize_keyboard=True, is_persistent=True)
+
+
+def _admin_rights() -> ChatAdministratorRights:
+    """Only the right to post: the bot never edits or deletes anything in a channel."""
+    granted = {"can_post_messages"}
+    names = ("can_manage_chat", "can_delete_messages", "can_manage_video_chats", "can_restrict_members", "can_promote_members",
+             "can_change_info", "can_invite_users", "can_post_stories", "can_edit_stories", "can_delete_stories",
+             "can_post_messages", "can_edit_messages")  # fmt: skip
+    return ChatAdministratorRights(is_anonymous=False, **{name: name in granted for name in names})
+
+
+def pick_target() -> ReplyKeyboardMarkup:
+    """Telegram shows the person's own channels and offers to make the bot an admin there."""
+    rights = _admin_rights()
+    channel = KeyboardButtonRequestChat(
+        PICK_CHANNEL,
+        chat_is_channel=True,
+        user_administrator_rights=rights,
+        bot_administrator_rights=rights,
+        request_title=True,
+        request_username=True,
+    )
+    group = KeyboardButtonRequestChat(PICK_GROUP, chat_is_channel=False, bot_is_member=True, request_title=True, request_username=True)
+    return _picker(
+        [KeyboardButton("⇄ Вибрати канал", request_chat=channel, style=KeyboardButtonStyle.SUCCESS)],
+        [KeyboardButton("Вибрати групу", request_chat=group)],
+    )
+
+
+def pick_source() -> ReplyKeyboardMarkup:
+    source = KeyboardButtonRequestChat(PICK_SOURCE, chat_is_channel=True, chat_has_username=True, request_title=True, request_username=True)
+    return _picker([KeyboardButton("⇄ Вибрати канал-джерело", request_chat=source, style=KeyboardButtonStyle.SUCCESS)])
+
+
+def pick_user() -> ReplyKeyboardMarkup:
+    person = KeyboardButtonRequestUsers(PICK_USER, user_is_bot=False, max_quantity=1, request_name=True)
+    return _picker([KeyboardButton("Вибрати людину", request_users=person, style=KeyboardButtonStyle.SUCCESS)])
+
+
+def _picker(*rows: list[KeyboardButton]) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup([*rows, [KeyboardButton(PICK_CANCEL)]], resize_keyboard=True, is_persistent=True)
+
+
+# ---- post card -------------------------------------------------------------------------------
+def post_actions(post: dict) -> InlineKeyboardMarkup:
+    """The few buttons needed most of the time; the rest is behind «Ще»."""
     pid = post["id"]
     status = post.get("status")
-    rows: list[list[Btn]] = []
     if status == READY:
-        rows += [
-            [Btn("▶ Опублікувати", callback_data=f"pub:{pid}"), Btn("⏱ У чергу", callback_data=f"qn:{pid}")],
-            [Btn("◷ Запланувати", callback_data=f"sch:{pid}"), Btn("✎ Текст", callback_data=f"ed:{pid}")],
-            [Btn("⟳ Інший варіант", callback_data=f"rg:{pid}"), Btn("⌕ Джерело", callback_data=f"or:{pid}")],
+        return markup(
+            [
+                [main("✓ Опублікувати", f"pub:{pid}")],
+                [button("⏱ У чергу", f"qn:{pid}"), button("◷ Обрати час", f"sch:{pid}")],
+                [button("✎ Змінити текст", f"ed:{pid}"), button("⋯ Ще", f"mo:{pid}")],
+                [danger("✕ Відхилити", f"rj:{pid}"), button("Наступний ›", f"nx:{pid}")],
+            ]
+        )
+    if status == SCHEDULED:
+        return markup(
+            [
+                [main("✓ Опублікувати зараз", f"pub:{pid}")],
+                [button("◷ Змінити час", f"sch:{pid}"), button("↶ Зняти з плану", f"uns:{pid}")],
+                [button("✎ Змінити текст", f"ed:{pid}"), button("⋯ Ще", f"mo:{pid}")],
+            ]
+        )
+    if status == FAILED:
+        return markup(
+            [
+                [main("↻ Спробувати ще раз", f"pub:{pid}")],
+                [button("◷ Обрати час", f"sch:{pid}"), button("✎ Змінити текст", f"ed:{pid}")],
+                [button("⋯ Ще", f"mo:{pid}"), danger("✕ Відхилити", f"rj:{pid}")],
+            ]
+        )
+    return markup([[main("Наступний пост ›", f"nx:{pid}"), button(NAV_MENU, "mn")]])
+
+
+def post_more(post: dict, *, has_photo: bool, has_edited: bool, multi_target: bool) -> InlineKeyboardMarkup:
+    pid = post["id"]
+    photo_row = []
+    if has_photo and not str(post.get("source") or "").startswith("web:"):  # web pictures are generated, nothing to clean
+        photo_row.append(button("◐ Прибрати водяний знак", f"ph:{pid}"))
+    if has_edited:
+        photo_row.append(button("↶ Оригінал фото", f"pr:{pid}"))
+    return markup(
+        [
+            [button("⟳ Переписати наново", f"rg:{pid}"), button("⌕ Текст джерела", f"or:{pid}")],
+            photo_row,
+            [button("⇄ Інший канал", f"tg:{pid}")] if multi_target else [],
+            [danger("✕ Відхилити", f"rj:{pid}")] if post.get("status") == SCHEDULED else [],
+            back(f"card:{pid}"),
         ]
-    elif status == SCHEDULED:
-        rows += [
-            [Btn("▶ Зараз", callback_data=f"pub:{pid}"), Btn("◷ Змінити час", callback_data=f"sch:{pid}")],
-            [Btn("↶ Зняти з плану", callback_data=f"uns:{pid}"), Btn("✎ Текст", callback_data=f"ed:{pid}")],
-        ]
-    elif status == FAILED:
-        rows += [
-            [Btn("↻ Повторити", callback_data=f"pub:{pid}"), Btn("◷ Запланувати", callback_data=f"sch:{pid}")],
-            [Btn("✎ Текст", callback_data=f"ed:{pid}"), Btn("⌕ Джерело", callback_data=f"or:{pid}")],
-        ]
-    else:
-        return markup([[Btn("▸ До черги", callback_data="q")]])
-    if has_photo:
-        photo_row = [Btn("◐ Почистити фото (AI)", callback_data=f"ph:{pid}")]
-        if has_edited:
-            photo_row.append(Btn("↶ Оригінал фото", callback_data=f"pr:{pid}"))
-        rows.append(photo_row)
-    if multi_target:
-        rows.append([Btn("⇄ Змінити канал", callback_data=f"tg:{pid}")])
-    rows.append([Btn("✕ Відхилити", callback_data=f"rj:{pid}")])
-    return markup(rows)
+    )
 
 
 def confirm_publish(post_id: int, target_title: str) -> InlineKeyboardMarkup:
-    return markup(
-        [
-            [Btn(f"✓ run publish → {target_title[:26]}", callback_data=f"pubok:{post_id}")],
-            [Btn("✕ abort", callback_data=f"card:{post_id}")],
-        ]
-    )
+    return markup([[main(f"✓ Так, у «{target_title[:28]}»", f"pubok:{post_id}")], back(f"card:{post_id}", "‹ Ні, ще не публікувати")])
 
 
-def schedule_menu(post_id: int) -> InlineKeyboardMarkup:
-    presets = [Btn(label, callback_data=f"sp:{post_id}:{minutes}") for minutes, label in SCHEDULE_PRESETS]
-    return markup(
-        [
-            presets,
-            [Btn("◷ Сьогодні 19:00", callback_data=f"spd:{post_id}:19"), Btn("◷ Завтра 09:00", callback_data=f"spt:{post_id}:9")],
-            [Btn("⌨ Свій час", callback_data=f"sm:{post_id}")],
-            [Btn("‹ cd ..", callback_data=f"card:{post_id}")],
-        ]
-    )
+def schedule_menu(post_id: int, local_now: datetime) -> InlineKeyboardMarkup:
+    presets = [button(f"+{label}", f"sp:{post_id}:{minutes}") for minutes, label in SCHEDULE_PRESETS]
+    fixed = []
+    if local_now + timedelta(minutes=1) < local_now.replace(hour=19, minute=0, second=0, microsecond=0):
+        fixed.append(button("Сьогодні 19:00", f"spd:{post_id}:19"))
+    fixed.append(button("Завтра 09:00", f"spt:{post_id}:9"))
+    return markup([presets, fixed, [button("✎ Свій час", f"sm:{post_id}")], back(f"card:{post_id}")])
 
 
 def reject_menu(post_id: int) -> InlineKeyboardMarkup:
     return markup(
         [
-            [Btn("◷ Неактуальна", callback_data=f"rjr:{post_id}:stale"), Btn("▽ Слабка", callback_data=f"rjr:{post_id}:weak")],
-            [Btn("⧉ Повтор", callback_data=f"rjr:{post_id}:duplicate"), Btn("⌖ Не та тема", callback_data=f"rjr:{post_id}:topic")],
-            [Btn("⚠ Слабке джерело", callback_data=f"rjr:{post_id}:bad_source"), Btn("✎ Своя причина", callback_data=f"rjc:{post_id}")],
-            [Btn("» Просто пропустити", callback_data=f"rjr:{post_id}:skip")],
-            [Btn("‹ cd ..", callback_data=f"card:{post_id}")],
+            [button("Неактуальна", f"rjr:{post_id}:stale"), button("Слабка", f"rjr:{post_id}:weak")],
+            [button("Вже було", f"rjr:{post_id}:duplicate"), button("Не та тема", f"rjr:{post_id}:topic")],
+            [button("Ненадійне джерело", f"rjr:{post_id}:bad_source"), button("✎ Своя причина", f"rjc:{post_id}")],
+            [button("Просто пропустити, без причини", f"rjr:{post_id}:skip")],
+            back(f"card:{post_id}"),
         ]
     )
 
 
 def target_picker(post_id: int, targets: list[dict], current_id: int | None) -> InlineKeyboardMarkup:
     rows = [
-        [
-            Btn(
-                ("● " if int(t["id"]) == int(current_id or 0) else "○ ") + (t.get("title") or t["channel_ref"])[:40],
-                callback_data=f"tgs:{post_id}:{t['id']}",
-            )
-        ]
+        [button(choice(int(t["id"]) == int(current_id or 0), (t.get("title") or t["channel_ref"])[:40]), f"tgs:{post_id}:{t['id']}")]
         for t in targets
     ]
-    rows.append([Btn("‹ cd ..", callback_data=f"card:{post_id}")])
-    return markup(rows)
+    return markup([*rows, back(f"card:{post_id}")])
 
 
-def cancel(target: str) -> InlineKeyboardMarkup:
-    return markup([[Btn("✕ Скасувати (^C)", callback_data=target)]])
-
-
-def automation(ws) -> InlineKeyboardMarkup:
-    return markup(
-        [
-            [Btn(toggle(ws.publish_auto, "Автопублікація через чергу"), callback_data="tgl:publish")],
-            [Btn(toggle(ws.photo_auto, "Автообробка фото"), callback_data="tgl:photo")],
-            [Btn(toggle(not ws.paused, "Збір з джерел"), callback_data="tgl:paused")],
-            [Btn(toggle(ws.require_media, "Лише пости з медіа"), callback_data="tgl:media")],
-            back(),
-        ]
-    )
-
-
-def quotas(overview: dict[str, dict]) -> InlineKeyboardMarkup:
-    rows: list[list[Btn]] = []
-    for key, item in overview.items():
-        rows.append([Btn(f"── {item['label']} ──", callback_data="noop")])
-        rows.append(
-            [
-                Btn("−", callback_data=f"qtd:{key}:-1"),
-                Btn(f"posts {item['count']}/{item['quota']}", callback_data="noop"),
-                Btn("+", callback_data=f"qtd:{key}:1"),
-            ]
-        )
-        rows.append(
-            [
-                Btn("−15", callback_data=f"qdd:{key}:-15"),
-                Btn(f"gap {item['delay_minutes']}m", callback_data="noop"),
-                Btn("+15", callback_data=f"qdd:{key}:15"),
-            ]
-        )
-    rows.append(back())
-    return markup(rows)
-
-
-def period_keys() -> list[str]:
-    return list(PERIODS)
+STATUS_LABELS = {READY: "Готовий", SCHEDULED: "У плані", FAILED: "Помилка", PUBLISHED: "Опубліковано", "publishing": "Публікується",
+                 "skipped": "Пропущено", "rejected": "Відхилено", "ai_error": "Помилка AI", "raw": "Закороткий текст",
+                 "advertising": "Реклама", "duplicate": "Повтор", "received": "Готується"}  # fmt: skip

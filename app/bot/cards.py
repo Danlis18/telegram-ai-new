@@ -21,7 +21,7 @@ from app.core.config import Settings
 from app.core.text import plain_multiline, truncate_html_caption, utf16_len
 from app.core.timeutil import from_db
 from app.db import FeedbackRepo, PostsRepo, WorkspaceRepo
-from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
+from app.db.posts import FAILED, PUBLISHED, SCHEDULED
 from app.services.ai.editor import normalize_post_html
 from app.services.telegram_media import file_value, input_media, sent_file_id
 
@@ -43,31 +43,22 @@ class CardService:
         parsed = from_db(value)
         return parsed.astimezone(self.settings.tz).strftime("%d.%m %H:%M") if parsed else "—"
 
-    async def render(self, user_id: int, post: dict, media: list[dict] | None = None) -> tuple[str, InlineKeyboardMarkup]:
-        media = media if media is not None else await self.posts.media(int(post["id"]))
-        targets = await self.workspace.list_targets(user_id)
+    async def render(self, user_id: int, post: dict) -> tuple[str, InlineKeyboardMarkup]:
         target = await self.workspace.resolve_target(user_id, source=post.get("source"), target_id=post.get("target_id"))
         status = post.get("status")
-        source = str(post.get("source") or "")
-        source_label = source if source.startswith("web:") else f"@{source}"
-        status_line = {
-            READY: ui.tag("ready"),
-            SCHEDULED: f"{ui.tag('plan')} <code>{self._local(post.get('scheduled_at'))}</code>",
-            FAILED: ui.tag("error"),
-            PUBLISHED: f"{ui.tag('sent')} <code>{self._local(post.get('published_at'))}</code>",
-        }.get(status, ui.tag(str(status)))
+        source_label = ui.source(str(post.get("source") or ""))
+        label = keyboards.STATUS_LABELS.get(status, str(status))
+        when = {SCHEDULED: post.get("scheduled_at"), PUBLISHED: post.get("published_at")}.get(status)
+        head = ui.title(label, self._local(when) if when else "")
         target_label = str(target.get("title") or target["channel_ref"]) if target else "—"
         lines = [
-            f"{status_line} <code>post#{post['id']}</code> <code>ai:{int(post.get('score') or 0)}%</code>",
+            f"{head} · оцінка AI {int(post.get('score') or 0)}%",
             f"<code>{html.escape(source_label)} → {html.escape(target_label)}</code>",
         ]
         if status == FAILED and post.get("last_error"):
-            lines.append(f"<pre>{html.escape(str(post['last_error'])[:300])}</pre>")
+            lines.append(f"<blockquote>{html.escape(str(post['last_error'])[:300])}</blockquote>")
         text = "\n".join(lines) + "\n\n" + normalize_post_html(post.get("rewritten_text") or "")
-        has_photo = any(m["media_type"] == "photo" for m in media)
-        has_edited = any(m.get("edited_file_id") for m in media)
-        keyboard = keyboards.post_actions(post, has_photo=has_photo, has_edited=has_edited, multi_target=len(targets) > 1)
-        return text, keyboard
+        return text, keyboards.post_actions(post)
 
     async def _track(self, chat_id: int, messages: list[Message]) -> None:
         for message in messages:
@@ -80,7 +71,8 @@ class CardService:
         Returns the file ids of the uploaded media (empty when reusing stored media).
         """
         stored = await self.posts.media(int(post["id"]))
-        text, keyboard = await self.render(user_id, post, stored or [{"media_type": kind} for kind, _ in uploads or ()])
+        text, keyboard = await self.render(user_id, post)
+        previous = await self.posts.card(int(post["id"]))
         items: list[tuple[str, object]] = (
             [(kind, data) for kind, data in uploads]
             if uploads
@@ -103,6 +95,7 @@ class CardService:
                 file_ids = [sent_file_id(message, kind)]
             await self.posts.set_card(int(post["id"]), user_id, message.message_id, kind="media")
             await self._track(user_id, [message])
+            await self._remove(previous)
             return file_ids
 
         media_messages: list[Message] = []
@@ -119,7 +112,14 @@ class CardService:
             int(post["id"]), user_id, card.message_id, kind="text", media_message_ids=[m.message_id for m in media_messages]
         )
         await self._track(user_id, [*media_messages, card])
+        await self._remove(previous)
         return file_ids
+
+    async def _remove(self, card: dict | None) -> None:
+        """A post has one card: opening it again moves the card down instead of leaving a copy behind."""
+        for message_id in [card["message_id"], *card["media_message_ids"]] if card else []:
+            with suppress(TelegramError):
+                await self.bot.delete_message(card["chat_id"], message_id)
 
     async def refresh(self, user_id: int, post_id: int, *, note: str | None = None) -> None:
         """Re-render an existing card in place (status, text or buttons changed)."""
@@ -164,7 +164,7 @@ class CardService:
         media = await self.posts.media(post_id)
         if not post or not media:
             return {}
-        text, keyboard = await self.render(user_id, post, media)
+        text, keyboard = await self.render(user_id, post)
         result: dict[int, str] = {}
         if len(media) == 1:
             # Telegram media groups need at least two items, so a single photo has its own path.

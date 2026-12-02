@@ -142,7 +142,7 @@ class PostActions:
     ) -> PhotoEditResult:
         post = await self._post(user_id, post_id, EDITABLE)
         if str(post.get("source") or "").startswith("web:"):
-            raise ActionError("Креатив web-поста вже згенеровано й оброблено")
+            raise ActionError("Картинку для новини з сайту створив AI, чистити в ній нічого")
         photos = [m for m in await self.posts.media(post_id) if m["media_type"] == "photo"]
         result = PhotoEditResult(total=len(photos))
         if not photos:
@@ -202,8 +202,8 @@ class PostActions:
     async def publish(self, user_id: int, post_id: int) -> PublishOutcome:
         return await self.publishing.publish(user_id, post_id)
 
-    async def enqueue(self, user_id: int, post_id: int) -> PublishOutcome | datetime:
-        result = await self.publishing.enqueue(user_id, post_id)
+    async def enqueue(self, user_id: int, post_id: int, *, allow_now: bool = True) -> PublishOutcome | datetime:
+        result = await self.publishing.enqueue(user_id, post_id, allow_now=allow_now)
         if isinstance(result, datetime):
             await self.cards.refresh(user_id, post_id)
         return result
@@ -225,7 +225,11 @@ class PostActions:
         if not outcome.ok:
             await self.cards.notify(
                 user_id,
-                f"<code>[{'WARN' if outcome.uncertain else 'ERR!'}] publish post#{outcome.post_id} "
-                f"{'unconfirmed' if outcome.uncertain else 'failed'}</code>\n<pre>{html.escape(outcome.error[:600])}</pre>"
-                "<i>// перевір, що бот і Premium-акаунт — адміни каналу з правом публікації</i>",
+                f"<b>{'Telegram не підтвердив публікацію' if outcome.uncertain else 'Не вдалося опублікувати пост'}</b>\n\n"
+                f"{html.escape(outcome.error[:600])}\n\n"
+                + (
+                    "<i>Перевір канал, перш ніж повторювати: пост міг вийти.</i>"
+                    if outcome.uncertain
+                    else "<i>Перевір, що бот і Premium-акаунт — адміністратори каналу з правом публікації.</i>"
+                ),
             )

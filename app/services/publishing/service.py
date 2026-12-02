@@ -38,6 +38,10 @@ MAX_ATTEMPTS = 3
 DEFAULT_SLOT_MINUTES = 30
 
 
+class QueueIsFree(ValueError):
+    """Nothing is waiting in the queue: the post would be published immediately."""
+
+
 @dataclass
 class PublishOutcome:
     ok: bool
@@ -174,24 +178,45 @@ class PublishingService:
             self.schedule_changed.set()
 
     async def next_slot(self, user_id: int, post: dict, now: datetime | None = None) -> datetime:
-        """Earliest time respecting the workspace's interval between posts in the same channel."""
+        """Earliest time that keeps the workspace's interval to every other post of the same channel.
+
+        A post planned for next week only occupies its own place: the queue fills the gap before it.
+        """
         now = now or utc_now()
         ws = await self.workspace.settings(user_id)
         period = current_period(self.settings.tz, now)
-        interval = ws.delays.get(period, DEFAULT_SLOT_MINUTES) if period else DEFAULT_SLOT_MINUTES
-        interval = max(interval, 5)
-        target = await self.workspace.resolve_target(user_id, source=post.get("source"), target_id=post.get("target_id"))
-        latest = from_db(await self.posts.latest_slot(user_id, str((target or {}).get("channel_ref") or ""), now - timedelta(hours=12)))
-        slot = max(now, latest + timedelta(minutes=interval)) if latest else now
+        minutes = ws.delays.get(period, DEFAULT_SLOT_MINUTES) if period else DEFAULT_SLOT_MINUTES
+        interval = timedelta(minutes=max(minutes, 5))
+
+        async def channel(row: dict) -> str:
+            target = await self.workspace.resolve_target(user_id, source=row.get("source"), target_id=row.get("target_id"))
+            return str((target or {}).get("channel_ref") or "")
+
+        ref = await channel(post)
+        busy = [from_db(value) for value in await self.posts.published_since(user_id, ref, now - interval)]
+        for row in await self.posts.planned(user_id):
+            if row["id"] != post.get("id") and await channel(row) == ref:
+                busy.append(from_db(row["scheduled_at"]))
+        slot = now
+        for taken in sorted(value for value in busy if value is not None):
+            if taken >= slot + interval:
+                break
+            slot = max(slot, taken + interval)
         return slot
 
-    async def enqueue(self, user_id: int, post_id: int) -> PublishOutcome | datetime:
-        """Publish now if the channel slot is free, otherwise schedule into the next free slot."""
+    async def enqueue(self, user_id: int, post_id: int, *, allow_now: bool = True) -> PublishOutcome | datetime:
+        """Publish now if the channel slot is free, otherwise schedule into the next free slot.
+
+        With ``allow_now=False`` a free slot is an error: a person who asked for the queue
+        must not publish a post by surprise.
+        """
         row = await self.posts.get(user_id, post_id)
         if not row:
             raise ValueError("Пост не знайдено")
         slot = await self.next_slot(user_id, row)
         if slot <= utc_now() + timedelta(seconds=60):
+            if not allow_now:
+                raise QueueIsFree("Черга вільна, тож пост вийде одразу. Підтверди публікацію або обери час")
             return await self.publish(user_id, post_id)
         return await self.schedule(user_id, post_id, slot)
 
