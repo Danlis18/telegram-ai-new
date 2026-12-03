@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +18,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from pydantic import BaseModel, Field
 
 from app.core.security import InitDataError, validate_init_data
-from app.core.text import count_custom_emoji, plain
-from app.core.timeutil import iso
+from app.core.text import count_custom_emoji, headline
+from app.core.timeutil import iso, utc_now
 from app.db.posts import ARCHIVE_STATUSES, FAILED, READY, SCHEDULED
-from app.db.workspace import PERIODS
+from app.db.workspace import PERIODS, PRESETS, matching_preset
 from app.services.actions import ActionError
 from app.services.ai.editor import normalize_post_html
 
@@ -137,9 +137,13 @@ def create_app(services) -> FastAPI:
         return user.id
 
     # ---- helpers ------------------------------------------------------------------------------
-    def media_url(uid: int, post_id: int, position: int, original: bool) -> str:
+    def media_url(uid: int, item: dict, *, original: bool) -> str:
+        post_id, position = int(item["news_id"]), item["position"]
+        file_id = item["original_file_id"] if original else (item.get("edited_file_id") or item["original_file_id"])
+        # A processed photo is a different file: without a version the browser would keep showing the old one.
+        version = hashlib.sha256(file_id.encode()).hexdigest()[:8]
         query = s.signer.signed_query(MEDIA_TTL, "media", uid, post_id, position, int(original))
-        return f"/api/media/{post_id}/{position}?uid={uid}&original={int(original)}&{query}"
+        return f"/api/media/{post_id}/{position}?uid={uid}&original={int(original)}&{query}&v={version}"
 
     async def serialize(uid: int, rows: list[dict], *, full: bool = False) -> list[dict]:
         targets = {t["id"]: t for t in await s.workspace.list_targets(uid)}
@@ -159,7 +163,8 @@ def create_app(services) -> FastAPI:
                 "scheduled_at": iso(row.get("scheduled_at")),
                 "published_at": iso(row.get("published_at")),
                 "text_html": text,
-                "text_plain": plain(text),
+                "title": headline(text)[0],
+                "excerpt": headline(text)[1],
                 "premium_emoji_count": count_custom_emoji(text),
                 "last_error": row.get("last_error") or "",
                 "target": {"id": target["id"], "title": target.get("title") or target["channel_ref"]} if target else None,
@@ -168,8 +173,8 @@ def create_app(services) -> FastAPI:
                         "position": m["position"],
                         "type": m["media_type"],
                         "edited": bool(m.get("edited_file_id")),
-                        "url": media_url(uid, int(row["id"]), m["position"], False),
-                        "original_url": media_url(uid, int(row["id"]), m["position"], True),
+                        "url": media_url(uid, m, original=False),
+                        "original_url": media_url(uid, m, original=True),
                     }
                     for m in media.get(int(row["id"]), [])
                 ],
@@ -184,7 +189,11 @@ def create_app(services) -> FastAPI:
         row = await s.posts.get(uid, post_id)
         if not row:
             raise HTTPException(status_code=404, detail="Пост не знайдено")
-        return (await serialize(uid, [row], full=True))[0]
+        item = (await serialize(uid, [row], full=True))[0]
+        # When «У чергу» would publish the post. Null means the queue is free and it would go out at once.
+        slot = await s.publishing.next_slot(uid, row)
+        item["next_slot"] = slot.isoformat() if slot > utc_now() + timedelta(seconds=60) else None
+        return item
 
     async def settings_payload(uid: int) -> dict:
         ws = await s.workspace.settings(uid)
@@ -203,7 +212,23 @@ def create_app(services) -> FastAPI:
             "daily_fixtures_enabled": ws.fixtures_enabled,
             "has_logo": bool(ws.brand_logo_b64),
             "quotas": await s.quotas.overview(uid, ws),
+            "preset": matching_preset(ws.quotas, ws.delays),
             "openai": await s.ai.key_status(uid),
+        }
+
+    async def overview_payload(uid: int) -> dict:
+        o = await s.overview.get(uid)
+        current = o.current_step
+        return {
+            "ready": o.ready,
+            "scheduled": o.scheduled,
+            "failed": o.failed,
+            "published": o.published,
+            "target": o.target,
+            "telegram": o.telegram,
+            "sources": o.sources,
+            "steps": [{"key": step.key, "title": step.title, "hint": step.hint, "done": step.done} for step in o.steps],
+            "current_step": current.key if current else None,
         }
 
     # ---- health ---------------------------------------------------------------------------------
@@ -246,9 +271,12 @@ def create_app(services) -> FastAPI:
             "timezone": s.settings.tz.key,
             "user_id": uid,
             "owner": s.settings.is_owner(uid),
+            "bot_username": s.bot_username,
             "stats": stats,
+            "overview": await overview_payload(uid),
             "settings": await settings_payload(uid),
-            "workspace": {"targets": len(await s.workspace.list_targets(uid)), "sources": await s.workspace.count_sources(uid)},
+            "presets": {key: {"label": preset.label, "quotas": preset.quotas, "delay": preset.delay} for key, preset in PRESETS.items()},
+            "fixtures_time": "{:02d}:{:02d}".format(*s.settings.daily_fixtures_hm),
             "system": {
                 "reader_online": s.reader.online,
                 "premium_online": s.premium.online,
@@ -261,6 +289,10 @@ def create_app(services) -> FastAPI:
             },
             "premium_palette": await s.emoji.palette(uid),
         }
+
+    @app.get("/api/overview")
+    async def overview(uid: int = Depends(current_user)):
+        return await overview_payload(uid)
 
     @app.get("/api/settings")
     async def get_settings(uid: int = Depends(current_user)):
@@ -326,12 +358,8 @@ def create_app(services) -> FastAPI:
 
     @app.post("/api/posts/{post_id}/enqueue")
     async def post_enqueue(post_id: int, uid: int = Depends(current_user)):
-        result = await s.actions.enqueue(uid, post_id)
-        if isinstance(result, datetime):
-            return {"ok": True, "scheduled_at": result.isoformat(), "post": await one(uid, post_id)}
-        if not result.ok and result.retry_at is None:
-            raise HTTPException(status_code=409, detail=result.error)
-        return {"ok": result.ok, "published": result.ok, "post": await one(uid, post_id)}
+        slot = await s.actions.enqueue(uid, post_id, allow_now=False)
+        return {"ok": True, "scheduled_at": slot.isoformat(), "post": await one(uid, post_id)}
 
     @app.post("/api/posts/{post_id}/schedule")
     async def post_schedule(post_id: int, body: ScheduleBody, uid: int = Depends(current_user)):

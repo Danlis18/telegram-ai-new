@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import logging
 import signal
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from telegram import Bot
@@ -29,6 +29,7 @@ from app.services.ai.editor import AIEditor
 from app.services.ai.images import AIImages
 from app.services.channel_access import ChannelAccess
 from app.services.emoji import EmojiService
+from app.services.overview import OverviewService
 from app.services.pipeline import Pipeline
 from app.services.policy import QuotaPolicy
 from app.services.publishing.senders import BotSender, PremiumSender
@@ -70,7 +71,8 @@ class Services:
     reader: TelegramReader
     web: WebDiscovery
     fixtures: DailyFixtures
-    extras: dict = field(default_factory=dict)
+    overview: OverviewService
+    bot_username: str = ""  # known after the bot has started
 
     def sources_changed(self) -> None:
         self.reader.sync_requested.set()
@@ -142,11 +144,13 @@ async def build_services(settings: Settings) -> Services:
         pipeline=pipeline,
         reader=None,
         web=None,
-        fixtures=None,  # type: ignore[arg-type]
+        fixtures=None,
+        overview=None,  # type: ignore[arg-type]
     )
     services.reader = TelegramReader(settings, workspace, feedback, pipeline, emoji, quotas, health, services.notify_owner)
     services.web = WebDiscovery(settings, workspace, posts, pipeline, images, health)
     services.fixtures = DailyFixtures(settings, workspace, feedback, publishing, emoji, health)
+    services.overview = OverviewService(workspace, posts, ai, services.reader)
     actions.replacement_requested = services.reader.replacements_requested.set
 
     if settings.admin_user_id and settings.target_channel and not await workspace.default_target(settings.admin_user_id):

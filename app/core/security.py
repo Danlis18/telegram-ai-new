@@ -67,7 +67,8 @@ class UrlSigner:
         return hmac.compare_digest(signature or "", self.sign(*parts))
 
     def signed_query(self, ttl_seconds: int, *parts: object) -> str:
-        exp = int(time.time()) + ttl_seconds
+        """A link valid for one to two TTLs. It stays the same within a TTL, so browsers can cache what it points to."""
+        exp = (int(time.time()) // ttl_seconds + 2) * ttl_seconds
         return f"exp={exp}&sig={self.sign(exp, *parts)}"
 
     def verify_query(self, exp: int, signature: str, *parts: object) -> bool:

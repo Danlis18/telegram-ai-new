@@ -197,18 +197,18 @@ class PostsRepo:
             (to_db(now), int(limit)),
         )
 
-    async def latest_slot(self, user_id: int, target_ref: str, since: datetime) -> str | None:
-        """Latest planned or done publication time for a channel (for slot planning)."""
-        return await self.db.fetchval(
-            """SELECT MAX(t) FROM (
-                 SELECT scheduled_at AS t FROM news n
-                   WHERE n.user_id=? AND n.status='scheduled' AND n.scheduled_at>=?
-                 UNION ALL
-                 SELECT published_at AS t FROM news n
-                   WHERE n.user_id=? AND n.status='published' AND n.published_at>=? AND n.published_target=?
-               )""",
-            (int(user_id), to_db(since), int(user_id), to_db(since), target_ref),
+    async def planned(self, user_id: int) -> list[dict]:
+        return await self.db.fetchall(
+            "SELECT id, source, target_id, scheduled_at FROM news WHERE user_id=? AND status='scheduled' AND scheduled_at IS NOT NULL",
+            (int(user_id),),
         )
+
+    async def published_since(self, user_id: int, target_ref: str, since: datetime) -> list[str]:
+        rows = await self.db.fetchall(
+            "SELECT published_at FROM news WHERE user_id=? AND status='published' AND published_target=? AND published_at>=?",
+            (int(user_id), target_ref, to_db(since)),
+        )
+        return [row["published_at"] for row in rows]
 
     # ---- media ------------------------------------------------------------------------------
     async def media(self, post_id: int) -> list[dict]:

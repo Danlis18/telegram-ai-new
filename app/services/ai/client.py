@@ -98,7 +98,7 @@ class OpenAIRouter:
     async def validate_key(self, key: str) -> None:
         key = (key or "").strip()
         if len(key) < 20 or not key.startswith("sk-"):
-            raise ValueError("Схоже, це не OpenAI API key")
+            raise ValueError("Схоже, це не ключ OpenAI: він починається з sk-")
         probe = AsyncOpenAI(api_key=key, http_client=self._http, max_retries=0)
         try:
             # A tiny Responses call proves the key has usable credits, not just valid syntax.
@@ -108,7 +108,7 @@ class OpenAIRouter:
             await self.with_optional(ping, "text", **self.reasoning())
         except Exception as exc:
             if quota_exhausted(exc):
-                raise ValueError("Ключ правильний, але на OpenAI API немає credits") from exc
+                raise ValueError("Ключ правильний, але на рахунку OpenAI API немає коштів") from exc
             raise ValueError(f"OpenAI не прийняв цей ключ: {type(exc).__name__}") from exc
 
     async def set_workspace_key(self, user_id: int, key: str) -> None:

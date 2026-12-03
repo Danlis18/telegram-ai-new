@@ -228,13 +228,7 @@ async def test_scheduler_restart_does_not_touch_a_publication_in_progress(repos)
 async def test_retry_button_asks_first(repos):
     from app.bot import keyboards
 
-    buttons = [
-        b.callback_data
-        for row in keyboards.post_actions(
-            {"id": 7, "status": "failed"}, has_photo=False, has_edited=False, multi_target=False
-        ).inline_keyboard
-        for b in row
-    ]
+    buttons = [b.callback_data for row in keyboards.post_actions({"id": 7, "status": "failed"}).inline_keyboard for b in row]
     assert "pub:7" in buttons and "pubok:7" not in buttons
 
 
@@ -510,14 +504,13 @@ async def test_post_cannot_be_published_before_its_photo_is_stored(repos):
     seen = []
 
     async def while_uploading(kwargs):
-        labels = [b.text for row in kwargs["reply_markup"].inline_keyboard for b in row]
-        seen.append((await posts.claim(OWNER, post_id), any("фото" in label for label in labels)))
+        seen.append(await posts.claim(OWNER, post_id))
 
     cards = CardService(make_settings(), CardBot(while_uploading), posts, workspace, feedback)
     service = PublishingService(make_settings(), posts, workspace, Sender(), Sender(**NO_PREMIUM))
     actions = PostActions(make_settings(), posts, workspace, feedback, None, None, service, cards, None)
     await actions.deliver_ready(OWNER, post_id, photo_candidate())
-    assert seen == [(False, True)]  # not publishable yet, and the first card already offers photo cleanup
+    assert seen == [False]  # not publishable yet
     assert (await posts.get(OWNER, post_id))["status"] == "ready" and len(await posts.media(post_id)) == 1
 
 

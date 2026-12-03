@@ -194,9 +194,12 @@ class TelegramReader:
     async def _report_start_failure(self, exc: BaseException) -> None:
         name = type(exc).__name__
         if isinstance(exc, ReaderNotAuthorized) or name in {"AuthKeyUnregisteredError", "UnauthorizedError"}:
-            status, hint = "SESSION_INVALID", "Session не авторизована або відкликана. Потрібна нова .session і redeploy."
+            status, hint = "SESSION_INVALID", "Сесія Telegram не авторизована або відкликана. Створи нову й онови її в Railway."
         elif name == "AuthKeyDuplicatedError":
-            status, hint = "AUTH_KEY_DUPLICATED", "Session використовувалася з двох IP одночасно. Потрібна нова .session, лише один reader."
+            status, hint = (
+                "AUTH_KEY_DUPLICATED",
+                "Сесію Telegram використано з двох адрес одночасно, тому Telegram її закрив. Створи нову й не запускай її більше ніде.",
+            )
         else:
             status, hint = name.upper(), f"{name}: {str(exc)[:300]}"
         log.error("Reader failed to start: %s", hint)
@@ -207,8 +210,8 @@ class TelegramReader:
             return  # already reported; the supervisor retries every minute
         self._last_failure = status
         await self.notify_owner(
-            f"<code>[ERR!] reader offline :: {html.escape(status)}</code>\n<pre>{html.escape(hint)}</pre>"
-            "<i>// бот і Mini App працюють; збір з Telegram-каналів зупинено до заміни session</i>"
+            f"⚠️ <b>Збір із Telegram-каналів зупинено</b>\n\n{html.escape(hint)}\n\n<code>{html.escape(status)}</code>\n"
+            "<i>Бот, застосунок і новини з сайтів працюють далі.</i>"
         )
 
     # ---- sources -------------------------------------------------------------------------------

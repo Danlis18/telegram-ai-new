@@ -123,6 +123,12 @@ def plain_multiline(text: str | None) -> str:
     return "\n".join(line.rstrip() for line in value.splitlines()).strip()
 
 
+def headline(text: str | None) -> tuple[str, str]:
+    """First line of a post and the rest of it, both as plain text."""
+    lines = [line.strip() for line in plain_multiline(text).splitlines() if line.strip()]
+    return (lines[0], " ".join(lines[1:])) if lines else ("", "")
+
+
 def utf16_len(value: str) -> int:
     return len(value.encode("utf-16-le")) // 2
 

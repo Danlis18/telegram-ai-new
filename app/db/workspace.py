@@ -16,6 +16,31 @@ PERIODS: dict[str, tuple[int, int, str, int]] = {
     "evening": (18, 24, "🌙 Вечір 18:00–00:00", 3),
 }
 
+
+@dataclass(frozen=True)
+class Preset:
+    """A ready-made posting rhythm, so nobody has to tune six numbers by hand."""
+
+    label: str
+    quotas: dict[str, int]
+    delay: int
+
+
+PRESETS: dict[str, Preset] = {
+    "calm": Preset("Спокійно", {"morning": 1, "day": 1, "evening": 1}, 120),
+    "normal": Preset("Звичайно", {"morning": 1, "day": 2, "evening": 3}, 60),
+    "active": Preset("Активно", {"morning": 3, "day": 4, "evening": 5}, 30),
+}
+
+
+def matching_preset(quotas: dict[str, int], delays: dict[str, int]) -> str | None:
+    """Key of the preset these numbers correspond to, or ``None`` for a custom rhythm."""
+    for key, preset in PRESETS.items():
+        if quotas == preset.quotas and set(delays.values()) == {preset.delay}:
+            return key
+    return None
+
+
 _SOURCE_RE = re.compile(r"^[a-z0-9_]{4,64}$")
 _PUBLIC_REF_RE = re.compile(r"^@?[A-Za-z0-9_]{4,64}$")
 _NUMERIC_REF_RE = re.compile(r"^-?\d{5,20}$")
