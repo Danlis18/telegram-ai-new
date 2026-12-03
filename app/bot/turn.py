@@ -133,14 +133,14 @@ class Turn:
     async def ask(self, kind: str, text: str, *, back: str, rows: kb.Rows = (), **data: Any) -> None:
         """Turn the menu message into a question."""
         self.context.user_data[_AWAIT] = {"kind": kind, "messages": [], **data}
-        await self.show(text, [*rows, kb.back(back, "✕ Скасувати")])
+        await self.show(text, [*rows, kb.back(back, "✖️ Скасувати")])
 
     async def ask_below(self, kind: str, *texts: str, rows: kb.Rows = (), cancel: str = "x", **data: Any) -> None:
         """Ask with separate messages under a post card; they disappear after the answer."""
         sent = []
         for index, text in enumerate(texts):
             last = index == len(texts) - 1
-            message = await self.send(text, kb.markup([*rows, kb.back(cancel, "✕ Скасувати")]) if last else None)
+            message = await self.send(text, kb.markup([*rows, kb.back(cancel, "✖️ Скасувати")]) if last else None)
             sent.append(message.message_id)
         self.context.user_data[_AWAIT] = {"kind": kind, "messages": sent, **data}
 

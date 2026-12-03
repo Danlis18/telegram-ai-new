@@ -86,9 +86,9 @@ class PostScreens(Screens):
     async def queue(self, turn: Turn) -> None:
         tab = turn.args[0] if turn.args else ""
         if tab == "s":
-            await self._list(turn, (SCHEDULED,), "План", "scheduled_at ASC", "Запланованих постів немає.")
+            await self._list(turn, (SCHEDULED,), "🗓 План", "scheduled_at ASC", "Запланованих постів немає.")
         elif tab == "f":
-            await self._list(turn, (FAILED,), "Помилки публікації", "id DESC", "Помилок немає.")
+            await self._list(turn, (FAILED,), "⚠️ Помилки публікації", "id DESC", "Помилок немає.")
         else:
             await self._review(turn, after=None)
 
@@ -100,7 +100,7 @@ class PostScreens(Screens):
         buttons: kb.Rows = []
         for row in rows:
             due = from_db(row.get("scheduled_at"))
-            when = f"{due.astimezone(self.s.settings.tz):%d.%m %H:%M} · " if row["status"] == SCHEDULED and due else ""
+            when = f"🗓 {due.astimezone(self.s.settings.tz):%d.%m %H:%M} · " if row["status"] == SCHEDULED and due else "⚠️ "
             buttons.append([kb.button(when + ui.short(headline(row.get("rewritten_text"))[0], 44), f"p:{row['id']}")])
         await turn.show(f"{ui.title(title, ui.posts(len(rows)))}\n\nНатисни на пост, щоб відкрити його.", [*buttons, kb.back()])
 
@@ -112,7 +112,7 @@ class PostScreens(Screens):
                 await turn.toast("Це єдиний готовий пост")
                 return
             text = "Усе переглянуто. Нові пости прийдуть сюди самі."
-            await turn.show(f"{ui.title('Пости')}\n\n{text}", [[kb.button("◷ План", "q:s"), kb.button(kb.NAV_MENU, "m")]])
+            await turn.show(f"{ui.title('📰 Пости')}\n\n{text}", [[kb.button("🗓 План", "q:s"), kb.button(kb.NAV_MENU, "m")]])
             return
         index = ids.index(after) + 1 if after in ids else 0
         index %= len(ids)
@@ -195,7 +195,7 @@ class PostScreens(Screens):
 
     async def schedule_ask(self, turn: Turn) -> None:
         post = await self._post(turn)
-        text = f"{ui.title('Коли опублікувати?')}\n\nНапиши час, наприклад:\n{TIME_EXAMPLES}\n\n"
+        text = f"{ui.title('🗓 Коли опублікувати?')}\n\nНапиши час, наприклад:\n{TIME_EXAMPLES}\n\n"
         await turn.ask_below("schedule", text + ui.hint(f"Часовий пояс: {self.s.settings.tz.key}"), post_id=post["id"])
 
     async def schedule(self, turn: Turn) -> None:
@@ -210,10 +210,10 @@ class PostScreens(Screens):
         post = await self._post(turn)
         rows: kb.Rows = []
         if self.s.settings.miniapp_url:
-            rows.append([kb.webapp(">_ Відкрити редактор", f"{self.s.settings.miniapp_url}?post={post['id']}&edit=1")])
+            rows.append([kb.webapp("📱 Відкрити редактор", f"{self.s.settings.miniapp_url}?post={post['id']}&edit=1")])
         how = "Надішли новий текст повідомленням" + (" або відкрий редактор." if rows else ".")
         explain = (
-            f"{ui.title('Зміна тексту')}\n\n{how} Форматування і Premium emoji збережуться. Поточний текст вище, його можна скопіювати."
+            f"{ui.title('✏️ Зміна тексту')}\n\n{how} Форматування і Premium emoji збережуться. Поточний текст вище, його можна скопіювати."
         )
         current = post.get("rewritten_text") or ""
         await turn.ask_below("edit_text", normalize_post_html(current or "—"), explain, rows=rows, post_id=post["id"], before=current)
@@ -240,14 +240,15 @@ class PostScreens(Screens):
         post = await self._post(turn)
         text = ui.esc(plain_multiline(post.get("original_text") or "—")[:3500])
         await turn.send(
-            f"{ui.title('Текст джерела', ui.source(str(post.get('source') or '')))}\n\n{text}", kb.markup([[kb.button("✕ Закрити", "del")]])
+            f"{ui.title('📄 Текст джерела', ui.source(str(post.get('source') or '')))}\n\n{text}",
+            kb.markup([[kb.button("✖️ Закрити", "del")]]),
         )
 
     # ---- photos ------------------------------------------------------------------------------------
     async def clean_photos(self, turn: Turn) -> None:
         post_id = turn.number()
         await turn.toast("Обробляю фото, це займе до хвилини…")
-        title = ui.title("Обробка фото")
+        title = ui.title("🪄 Обробка фото")
         progress = await turn.send(f"{title}\n\n<code>{ui.bar(0, 1)}</code>")
 
         async def update(text: str) -> None:
@@ -297,7 +298,7 @@ class PostScreens(Screens):
 
     async def reject_ask(self, turn: Turn) -> None:
         post = await self._post(turn)
-        text = f"{ui.title('Чому відхиляємо?')}\n\nНапиши причину одним повідомленням. AI врахує її в наступних новинах."
+        text = f"{ui.title('🗑 Чому відхиляємо?')}\n\nНапиши причину одним повідомленням. AI врахує її в наступних новинах."
         await turn.ask_below("reject", text, post_id=post["id"])
 
     async def reject_with_reason(self, turn: Turn) -> None:

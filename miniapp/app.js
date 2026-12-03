@@ -35,6 +35,38 @@
   };
   const sourceName = (source) => (source.startsWith("web:") ? source.slice(4) : `@${source}`);
 
+  // ---- icons: one line set, so every action looks the same everywhere ---------------------------
+  const ICONS = {
+    send: '<path d="M21 3 10 14"/><path d="m21 3-7 18-4-7-7-4z"/>',
+    queue: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
+    retry: '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.6"/><path d="M20 3v5.6h-5.6"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    file: '<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 13h6M9 17h4"/>',
+    wand: '<path d="m4 20 11-11M14 4l1.5 1.5M19 9l1.5 1.5M18 3v3M21 6h-3"/><path d="m13 6 5 5"/>',
+    swap: '<path d="M4 8h14l-3-3M20 16H6l3 3"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    back: '<path d="m15 18-6-6 6-6"/>',
+    forward: '<path d="m9 18 6-6-6-6"/>',
+    play: '<path d="M7 4.5v15l12-7.5z"/>',
+    channel: '<path d="M4 10v4h3l6 4V6L7 10z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+    quote: '<path d="M7 7h4v4c0 3-1.5 5-4 6M14 7h4v4c0 3-1.5 5-4 6"/>',
+    dot: '<circle cx="12" cy="12" r="3.5" fill="currentColor"/>',
+    ring: '<circle cx="12" cy="12" r="5.5"/>',
+    warn: '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4M12 17v.5"/>',
+    text: '<path d="M5 6h14M5 12h14M5 18h9"/>',
+  };
+  const icon = (name, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+  const labelled = (name, text) => `${icon(name)}<span>${text}</span>`;
+
   // ---- server and feedback --------------------------------------------------------------------
   async function api(path, method = "GET", body) {
     const headers = { "X-Telegram-Init-Data": tg?.initData || "" };
@@ -107,7 +139,7 @@
   }
 
   const page = (title, html, options) => openLayer("page",
-    `<div class="head"><button type="button" class="icon" data-action="close" aria-label="Назад">‹</button><h2>${esc(title)}</h2></div><div class="scroll">${html}</div>`, options);
+    `<div class="head"><button type="button" class="icon" data-action="close" aria-label="Назад">${icon("back")}</button><h2>${esc(title)}</h2></div><div class="scroll">${html}</div>`, options);
   const sheet = (html, options) => openLayer("sheet", `<div class="body">${html}</div>`, options);
 
   // ---- building blocks ---------------------------------------------------------------------------
@@ -125,7 +157,7 @@
   function thumb(post) {
     const media = post.media[0];
     if (media?.type === "photo") return `<img src="${esc(media.url)}" alt="" loading="lazy">`;
-    return `<span class="thumb">${media ? "▶" : "Aa"}</span>`;
+    return `<span class="thumb">${icon(media ? "play" : "text")}</span>`;
   }
 
   const postCard = (post, list) => `<button type="button" class="post" data-action="open-post" data-id="${post.id}" data-list="${list}">${thumb(post)}
@@ -189,16 +221,16 @@
     const done = steps.filter((s) => s.done).length;
     const now = steps.find((s) => s.key === current);
     const actions = {
-      channel: button("＋ Вибрати канал", 'data-action="add-channel"', "primary"),
-      ai: button("＋ Додати ключ OpenAI", 'data-action="page" data-page="key"', "primary"),
-      sources: button("✓ Увімкнути новини з сайтів", 'data-action="enable-web"', "primary") + button("＋ Telegram-канал як джерело", 'data-action="add-source"'),
-      first_post: state.boot.overview.ready ? button("▶ Переглянути пости", 'data-action="review"', "primary") : "",
+      channel: button(labelled("channel", "Вибрати канал"), 'data-action="add-channel"', "primary"),
+      ai: button(labelled("key", "Додати ключ OpenAI"), 'data-action="page" data-page="key"', "primary"),
+      sources: button(labelled("globe", "Увімкнути новини з сайтів"), 'data-action="enable-web"', "primary") + button(labelled("plus", "Telegram-канал як джерело"), 'data-action="add-source"'),
+      first_post: state.boot.overview.ready ? button(labelled("play", "Переглянути пости"), 'data-action="review"', "primary") : "",
     };
     const hint = current === "first_post" && !state.boot.overview.ready
       ? "Усе налаштовано. Щойно бот знайде новину, вона з’явиться тут. Вночі, з 00:00 до 06:00, збору немає." : now.hint;
     return `<section class="card strong"><h2>Налаштування · ${done} з ${steps.length}</h2>
       <div class="progress"><i style="width:${(done / steps.length) * 100}%"></i></div>
-      <ul class="steps">${steps.map((s) => `<li class="${s.done ? "done" : s.key === current ? "now" : ""}"><span class="mark ${s.done || s.key === current ? "" : "off"}">${s.done ? "✓" : s.key === current ? "▸" : "·"}</span>${esc(s.title)}</li>`).join("")}</ul>
+      <ul class="steps">${steps.map((s) => `<li class="${s.done ? "done" : s.key === current ? "now" : ""}"><span class="mark ${s.done || s.key === current ? "" : "off"}">${icon(s.done ? "check" : s.key === current ? "forward" : "ring")}</span>${esc(s.title)}</li>`).join("")}</ul>
       <p class="dim">${esc(hint)}</p><div class="btns">${actions[current]}</div></section>`;
   }
 
@@ -212,7 +244,7 @@
         ? empty("Нових постів немає", "Вони з’являться тут самі, щойно бот знайде новини.") : "";
       return setupCard() + alarm + idle;
     }
-    const start = state.boot.overview.current_step === "first_post" ? "" : button(`▶ Переглянути по черзі · ${posts(items.length)}`, 'data-action="review"', "primary");
+    const start = state.boot.overview.current_step === "first_post" ? "" : button(labelled("play", `Переглянути по черзі · ${posts(items.length)}`), 'data-action="review"', "primary");
     return `${setupCard()}${alarm}${start ? `<div style="margin-bottom:12px">${start}</div>` : ""}${items.map((p) => postCard(p, "ready")).join("")}`;
   }
 
@@ -241,8 +273,8 @@
     viewer.ids = (state.lists[list] || []).map((p) => p.id);
     if (!viewer.ids.includes(id)) viewer.ids = [id];
     viewer.index = viewer.ids.indexOf(id);
-    viewer.el = openLayer("viewer", `<div class="head"><button type="button" class="icon" data-action="close" aria-label="Закрити">✕</button>
-      <h2 id="viewerTitle"></h2><button type="button" class="icon" data-action="prev" aria-label="Попередній">‹</button><button type="button" class="icon" data-action="next" aria-label="Наступний">›</button></div>
+    viewer.el = openLayer("viewer", `<div class="head"><button type="button" class="icon" data-action="close" aria-label="Закрити">${icon("close")}</button>
+      <h2 id="viewerTitle"></h2><button type="button" class="icon" data-action="prev" aria-label="Попередній">${icon("back")}</button><button type="button" class="icon" data-action="next" aria-label="Наступний">${icon("forward")}</button></div>
       <div class="scroll"></div><div class="bar"></div>`, { onClose: () => { viewer.el = null; show(state.tab, { keepScroll: true }); } });
     enableSwipe($(".scroll", viewer.el));
     await showInViewer(viewer.index);
@@ -278,12 +310,12 @@
 
   function viewerBar(post) {
     if (!["ready", "scheduled", "failed"].includes(post.status)) return button("Закрити", 'data-action="close"');
-    const tool = (action, icon, label, cls = "") => `<button type="button" class="${cls}" data-action="${action}"><span>${icon}</span>${label}</button>`;
-    const tools = `<div class="tools">${tool("reject", "✕", "Відхилити", "danger")}${tool("edit", "✎", "Текст")}${tool("schedule", "◷", "Час")}${tool("more", "⋯", "Ще")}</div>`;
-    const label = { ready: "✓ Опублікувати", scheduled: "✓ Опублікувати зараз", failed: "↻ Спробувати ще раз" }[post.status];
+    const tool = (action, name, label, cls = "") => `<button type="button" class="${cls}" data-action="${action}">${icon(name)}${label}</button>`;
+    const tools = `<div class="tools">${tool("reject", "trash", "Відхилити", "danger")}${tool("edit", "edit", "Текст")}${tool("schedule", "calendar", "Час")}${tool("more", "more", "Ще")}</div>`;
+    const label = { ready: labelled("send", "Опублікувати"), scheduled: labelled("send", "Опублікувати зараз"), failed: labelled("retry", "Спробувати ще раз") }[post.status];
     let second = "";
-    if (post.status === "ready" && post.next_slot) second = button(`⏱ У чергу<br>${slotName(post.next_slot)}`, 'data-action="enqueue"');
-    if (post.status === "scheduled") second = button("↶ Зняти з плану", 'data-action="unschedule"');
+    if (post.status === "ready" && post.next_slot) second = button(`${icon("queue")}<span>У чергу<small>${slotName(post.next_slot)}</small></span>`, 'data-action="enqueue"');
+    if (post.status === "scheduled") second = button(labelled("undo", "Зняти з плану"), 'data-action="unschedule"');
     return `${tools}<div class="decide">${second}${button(label, 'data-action="publish"', second ? "primary" : "primary wide")}</div>`;
   }
 
@@ -346,11 +378,11 @@
       const post = viewer.post;
       const photo = post.media.some((m) => m.type === "photo") && !post.source.startsWith("web:");
       const rows = [
-        row("⟳ Переписати наново", { note: "AI підготує інший варіант тексту", data: 'data-action="regenerate"' }),
-        row("⌕ Текст джерела", { data: 'data-action="original"' }),
-        photo ? row("◐ Прибрати водяний знак", { note: "AI обробить фото, до хвилини", data: 'data-action="clean"' }) : "",
-        post.media.some((m) => m.edited) ? row("↶ Повернути оригінал фото", { data: 'data-action="restore"' }) : "",
-        (state.channels?.targets.length || 0) > 1 ? row("⇄ Інший канал", { note: esc(post.target?.title || ""), data: 'data-action="choose-target"' }) : "",
+        row(labelled("retry", "Переписати наново"), { note: "AI підготує інший варіант тексту", data: 'data-action="regenerate"' }),
+        row(labelled("file", "Текст джерела"), { data: 'data-action="original"' }),
+        photo ? row(labelled("wand", "Прибрати водяний знак"), { note: "AI обробить фото, до хвилини", data: 'data-action="clean"' }) : "",
+        post.media.some((m) => m.edited) ? row(labelled("undo", "Повернути оригінал фото"), { data: 'data-action="restore"' }) : "",
+        (state.channels?.targets.length || 0) > 1 ? row(labelled("swap", "Інший канал"), { note: esc(post.target?.title || ""), data: 'data-action="choose-target"' }) : "",
       ];
       sheet(`<h2>Ще дії</h2><div class="list">${rows.join("")}</div>${button("Закрити", 'data-action="close"', "plain")}`);
     },
@@ -379,7 +411,7 @@
       if (post) { await closeLayer(true); renderViewer(post); toast("Оригінал повернуто"); }
     },
     "choose-target"() {
-      const items = state.channels.targets.map((t) => row(esc(t.title), { before: `<span class="mark">${viewer.post.target?.id === t.id ? "●" : "○"}</span>`, data: `data-action="set-target" data-id="${t.id}"` }));
+      const items = state.channels.targets.map((t) => row(esc(t.title), { before: `<span class="mark">${icon(viewer.post.target?.id === t.id ? "dot" : "ring")}</span>`, data: `data-action="set-target" data-id="${t.id}"` }));
       sheet(`<h2>Куди публікувати?</h2><div class="list">${items.join("")}</div>`);
     },
     async "set-target"(btn) {
@@ -467,7 +499,7 @@
     const palette = (state.boot.premium_palette || []).map((e) =>
       `<button type="button" data-action="emoji" data-emoji-id="${esc(e.id)}" data-fallback="${esc(e.fallback)}">${esc(e.fallback)}</button>`).join("");
     editing.post = post;
-    const el = page("Текст поста", `<div class="toolbar"><button type="button" data-format="b" aria-label="Жирний"><b>Ж</b></button><button type="button" data-format="i" aria-label="Курсив"><i>К</i></button><button type="button" data-format="blockquote">❝ Цитата</button></div>
+    const el = page("Текст поста", `<div class="toolbar"><button type="button" data-format="b" aria-label="Жирний"><b>Ж</b></button><button type="button" data-format="i" aria-label="Курсив"><i>К</i></button><button type="button" data-format="blockquote">${icon("quote")}Цитата</button></div>
       <div class="editor" id="editor" contenteditable="true">${post.text_html}</div>
       ${palette ? `<h3>Premium emoji з твоїх постів</h3><div class="palette">${palette}</div>` : ""}`,
     { canClose: async () => editorHtml() === editing.initial || ask("Закрити без збереження?") });
@@ -530,16 +562,16 @@
       note: `${esc(t.channel_ref)}${t.signature_html ? " · є підпис" : ""}`, value: t.is_default && targets.length > 1 ? "основний" : "", cls: "chevron", data: `data-action="channel" data-id="${t.id}"`,
     })).join("");
     const from = sources.map((src) => row(`@${esc(src.username)}`, {
-      note: src.available ? "" : "Канал закритий, видалений або недоступний", before: `<span class="mark ${src.available ? "" : "off"}">${src.available ? "•" : "✕"}</span>`, cls: "chevron", data: `data-action="source" data-id="${src.id}"`,
+      note: src.available ? "" : "Канал закритий, видалений або недоступний", before: `<span class="mark ${src.available ? "" : "bad"}">${icon(src.available ? "channel" : "warn")}</span>`, cls: "chevron", data: `data-action="source" data-id="${src.id}"`,
     })).join("");
     const note = state.boot.overview.telegram === "off"
       ? '<p class="dim" style="margin:0 4px 12px">Збір із Telegram почнеться, коли власник додасть сесію Telegram на сервері. Новини з сайтів працюють без неї.</p>' : "";
     const web = s.web_sources_enabled ? `<div class="row"><div class="grow"><small style="margin-bottom:6px">Які новини брати</small>${segments(IMPORTANCE.map(([score, label]) => [label, `data-action="set" data-key="web_min_score" data-value="${score}"`, s.web_min_score === score]))}</div></div>
       ${stepper("Не більше на день", "web_max_per_day", s.web_max_per_day, 1)}` : "";
-    return `<h3>Куди публікувати</h3><div class="list">${where}${row("＋ Додати канал", { cls: "", data: 'data-action="add-channel"', before: "" })}</div>
+    return `<h3>Куди публікувати</h3><div class="list">${where}${row("Додати канал", { cls: "add", data: 'data-action="add-channel"', before: `<span class="mark">${icon("plus")}</span>` })}</div>
       <h3>Сайти й матчі</h3><div class="list">${toggle("Новини з сайтів", "Бот читає спортивні медіа й готує пости з картинкою", "web_sources_enabled", s.web_sources_enabled)}${web}
       ${toggle("Матчі дня", `Щодня о ${esc(state.boot.fixtures_time)} розклад головних матчів`, "daily_fixtures_enabled", s.daily_fixtures_enabled)}</div>
-      <h3>Telegram-джерела</h3>${note}<div class="list">${from}${row("＋ Додати джерело", { data: 'data-action="add-source"' })}</div>`;
+      <h3>Telegram-джерела</h3>${note}<div class="list">${from}${row("Додати джерело", { cls: "add", data: 'data-action="add-source"', before: `<span class="mark">${icon("plus")}</span>` })}</div>`;
   }
 
   const findTarget = (id) => state.channels.targets.find((t) => t.id === Number(id));
@@ -551,21 +583,21 @@
       <h3>Підпис під постами</h3><label class="field" style="margin:0"><textarea id="signature" placeholder="Без підпису">${esc(t.signature_html)}</textarea></label>
       <p class="dim" style="margin-top:6px">Можна &lt;b&gt;, &lt;i&gt; і посилання &lt;a href="https://…"&gt;. Premium emoji зручніше додати в чаті з ботом.</p>
       <div class="btns">${button("Зберегти підпис", `data-action="save-signature" data-id="${t.id}"`, "primary")}
-      ${t.is_default ? "" : button("● Зробити основним", `data-action="default-channel" data-id="${t.id}"`)}
-      ${button("✕ Прибрати канал", `data-action="remove-channel" data-id="${t.id}"`, "danger")}</div>`);
+      ${t.is_default ? "" : button(labelled("star", "Зробити основним"), `data-action="default-channel" data-id="${t.id}"`)}
+      ${button(labelled("trash", "Прибрати канал"), `data-action="remove-channel" data-id="${t.id}"`, "danger")}</div>`);
   }
 
   function sourceSheet(id) {
     const src = findSource(id);
     const targets = state.channels.targets;
     const choice = targets.length > 1 ? `<p class="dim">Куди публікувати новини з цього каналу?</p><div class="list">${targets.map((t) =>
-      row(esc(t.title), { before: `<span class="mark">${src.target_id === t.id ? "●" : "○"}</span>`, data: `data-action="route-source" data-id="${src.id}" data-target="${t.id}"` })).join("")}</div>` : "";
-    sheet(`<h2>@${esc(src.username)}</h2>${choice}<div class="btns">${button("✕ Прибрати джерело", `data-action="remove-source" data-id="${src.id}"`, "danger")}${button("Закрити", 'data-action="close"', "plain")}</div>`);
+      row(esc(t.title), { before: `<span class="mark">${icon(src.target_id === t.id ? "dot" : "ring")}</span>`, data: `data-action="route-source" data-id="${src.id}" data-target="${t.id}"` })).join("")}</div>` : "";
+    sheet(`<h2>@${esc(src.username)}</h2>${choice}<div class="btns">${button(labelled("trash", "Прибрати джерело"), `data-action="remove-source" data-id="${src.id}"`, "danger")}${button("Закрити", 'data-action="close"', "plain")}</div>`);
   }
 
   function addChannelSheet() {
     const bot = state.boot.bot_username;
-    const native = bot ? `<p class="dim">Telegram покаже твої канали й сам запропонує зробити бота адміністратором.</p><div class="btns">${button("⇄ Вибрати канал у Telegram", 'data-action="pick-channel"', "primary")}</div>` : "";
+    const native = bot ? `<p class="dim">Telegram покаже твої канали й сам запропонує зробити бота адміністратором.</p><div class="btns">${button(labelled("channel", "Вибрати канал у Telegram"), 'data-action="pick-channel"', "primary")}</div>` : "";
     sheet(`<h2>Куди публікувати?</h2>${native}<label class="field"><span>${native ? "Або встав назву каналу, де бот уже адміністратор" : "Назва каналу, де бот адміністратор"}</span><input type="text" id="channelRef" placeholder="@channel" autocapitalize="off" autocomplete="off"></label>
       <div class="btns">${button("Додати", 'data-action="save-channel"')}${button("Скасувати", 'data-action="close"', "plain")}</div>`);
   }
@@ -615,7 +647,7 @@
       const now = openai.custom ? `Використовується твій ключ ${openai.masked}` : openai.shared_available ? "Використовується спільний ключ власника бота" : "Ключа немає, тому AI не працює";
       return `<div class="card"><p>${esc(now)}.</p><p class="dim">Свій ключ перевіряється і зберігається зашифрованим.</p></div>
         <label class="field"><span>Новий ключ</span><input type="password" id="apiKey" placeholder="sk-…" autocomplete="off"></label>
-        <div class="btns">${button("Перевірити й зберегти", 'data-action="save-key"', "primary")}${openai.custom ? button("✕ Видалити ключ", 'data-action="remove-key"', "danger") : ""}</div>`;
+        <div class="btns">${button("Перевірити й зберегти", 'data-action="save-key"', "primary")}${openai.custom ? button(labelled("trash", "Видалити ключ"), 'data-action="remove-key"', "danger") : ""}</div>`;
     }],
     stats: ["Статистика", async () => {
       const [{ days, sources }, boot] = await Promise.all([api("analytics"), api("bootstrap")]);

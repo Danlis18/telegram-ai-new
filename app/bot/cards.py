@@ -49,7 +49,7 @@ class CardService:
         source_label = ui.source(str(post.get("source") or ""))
         label = keyboards.STATUS_LABELS.get(status, str(status))
         when = {SCHEDULED: post.get("scheduled_at"), PUBLISHED: post.get("published_at")}.get(status)
-        head = ui.title(label, self._local(when) if when else "")
+        head = f"{keyboards.STATUS_ICONS.get(status, '•')} {ui.title(label, self._local(when) if when else '')}"
         target_label = str(target.get("title") or target["channel_ref"]) if target else "—"
         lines = [
             f"{head} · оцінка AI {int(post.get('score') or 0)}%",

@@ -210,7 +210,7 @@ class TelegramReader:
             return  # already reported; the supervisor retries every minute
         self._last_failure = status
         await self.notify_owner(
-            f"<b>Збір із Telegram-каналів зупинено</b>\n\n{html.escape(hint)}\n\n<code>{html.escape(status)}</code>\n"
+            f"⚠️ <b>Збір із Telegram-каналів зупинено</b>\n\n{html.escape(hint)}\n\n<code>{html.escape(status)}</code>\n"
             "<i>Бот, застосунок і новини з сайтів працюють далі.</i>"
         )
 

@@ -63,17 +63,17 @@ class ChannelScreens(Screens):
     async def channels(self, turn: Turn) -> None:
         o = await self.s.overview.get(turn.uid)
         targets = await self.s.workspace.list_targets(turn.uid)
-        where = "\n".join(f"{'●' if t['is_default'] else '○'} {ui.esc(_title(t))}" for t in targets) or "ще не вибрано"
+        where = "\n".join(f"{'⭐' if t['is_default'] else '📢'} {ui.esc(_title(t))}" for t in targets) or "ще не вибрано"
         state = {ONLINE: "працює", OFFLINE: "немає зв’язку", OFF: "чекає на сесію Telegram"}[o.telegram]
         telegram = f"{ui.plural(o.sources, 'канал', 'канали', 'каналів')}, {state}" if o.sources else "не додано"
         text = (
-            f"{ui.title('Канали')}\n\n<b>Куди публікувати</b>\n{where}\n\n<b>Звідки брати новини</b>\n"
-            f"Telegram: {telegram}\nСайти: {'увімкнено' if o.web else 'вимкнено'}\n"
-            f"Матчі дня: {'увімкнено' if o.fixtures else 'вимкнено'}"
+            f"{ui.title('📡 Канали')}\n\n<b>Куди публікувати</b>\n{where}\n\n<b>Звідки брати новини</b>\n"
+            f"📲 Telegram: {telegram}\n🌐 Сайти: {'увімкнено' if o.web else 'вимкнено'}\n"
+            f"⚽ Матчі дня: {'увімкнено' if o.fixtures else 'вимкнено'}"
         )
-        rows: kb.Rows = [[kb.button(f"⇄ {ui.short(_title(t), 36)}", f"cht:{t['id']}")] for t in targets]
-        add = kb.button("＋ Ще один канал", "chta") if targets else kb.main("＋ Вибрати канал", "chta")
-        rows += [[add], [kb.button(f"Telegram-джерела ({o.sources})", "src"), kb.button("Сайти й матчі", "web")], kb.back()]
+        rows: kb.Rows = [[kb.button(f"📢 {ui.short(_title(t), 36)}", f"cht:{t['id']}")] for t in targets]
+        add = kb.button("➕ Ще один канал", "chta") if targets else kb.main("📢 Вибрати канал", "chta")
+        rows += [[add], [kb.button(f"📲 Telegram-джерела ({o.sources})", "src"), kb.button("🌐 Сайти й матчі", "web")], kb.back()]
         await turn.show(text, rows)
 
     # ---- publication channels ----------------------------------------------------------------------
@@ -85,21 +85,21 @@ class ChannelScreens(Screens):
         sources = [s for s in await self.s.workspace.list_sources(turn.uid) if s.get("target_id") == target["id"]]
         signature = target.get("signature_html") or ui.hint("без підпису")
         text = (
-            f"{ui.title(_title(target))}\n\n{ui.esc(target['channel_ref'])}"
+            f"{ui.title('📢 ' + _title(target))}\n\n{ui.esc(target['channel_ref'])}"
             f"{' · основний' if target['is_default'] else ''}\n"
             f"Джерел: {len(sources)}\n\n<b>Підпис під постами</b>\n{signature}"
         )
         rows = [
-            [kb.button("✎ Підпис", f"chsg:{target['id']}"), kb.button("＋ Джерело сюди", f"chsa:{target['id']}")],
-            [] if target["is_default"] else [kb.button("● Зробити основним", f"chtd:{target['id']}")],
-            [kb.danger("✕ Прибрати канал", f"chtx:{target['id']}")],
+            [kb.button("✍️ Підпис", f"chsg:{target['id']}"), kb.button("➕ Джерело сюди", f"chsa:{target['id']}")],
+            [] if target["is_default"] else [kb.button("⭐ Зробити основним", f"chtd:{target['id']}")],
+            [kb.danger("🗑 Прибрати канал", f"chtx:{target['id']}")],
             kb.back("ch"),
         ]
         await turn.show(text, rows)
 
     async def target_ask(self, turn: Turn) -> None:
         text = (
-            f"{ui.title('Куди публікувати?')}\n\n"
+            f"{ui.title('📢 Куди публікувати?')}\n\n"
             "Обери канал кнопкою під полем вводу: Telegram покаже твої канали й сам запропонує зробити бота адміністратором.\n\n"
             "Або перешли сюди будь-який пост із каналу чи надішли його <code>@назву</code>."
         )
@@ -133,10 +133,10 @@ class ChannelScreens(Screens):
     async def signature_ask(self, turn: Turn) -> None:
         target = await self._target(turn, turn.number())
         text = (
-            f"{ui.title('Підпис', _title(target))}\n\nНадішли текст, який буде в кінці кожного поста цього каналу. "
+            f"{ui.title('✍️ Підпис', _title(target))}\n\nНадішли текст, який буде в кінці кожного поста цього каналу. "
             "Можна з посиланнями, жирним і Premium emoji."
         )
-        rows = [[kb.button("Без підпису", f"chsg0:{target['id']}")]] if target.get("signature_html") else []
+        rows = [[kb.button("🚫 Без підпису", f"chsg0:{target['id']}")]] if target.get("signature_html") else []
         await turn.ask("signature", text, back=f"cht:{target['id']}", rows=rows, target_id=target["id"])
 
     async def signature(self, turn: Turn) -> None:
@@ -154,10 +154,10 @@ class ChannelScreens(Screens):
     async def target_delete_ask(self, turn: Turn) -> None:
         target = await self._target(turn, turn.number())
         text = (
-            f"{ui.title('Прибрати канал?')}\n\n<b>{ui.esc(_title(target))}</b> зникне з бота, сам канал не зміниться. "
+            f"{ui.title('🗑 Прибрати канал?')}\n\n<b>{ui.esc(_title(target))}</b> зникне з бота, сам канал не зміниться. "
             "Його джерела перейдуть на основний канал."
         )
-        await turn.show(text, [[kb.danger("✕ Так, прибрати", f"chtxok:{target['id']}")], kb.back(f"cht:{target['id']}")])
+        await turn.show(text, [[kb.danger("🗑 Так, прибрати", f"chtxok:{target['id']}")], kb.back(f"cht:{target['id']}")])
 
     async def target_delete(self, turn: Turn) -> None:
         await self.s.workspace.delete_target(turn.uid, turn.number())
@@ -174,19 +174,19 @@ class ChannelScreens(Screens):
         pages = max(1, -(-len(sources) // PAGE))
         page = min(page, pages - 1)
         rows: kb.Rows = [
-            [kb.button(f"{'✕ ' if s['username'] in missing else ''}@{s['username']}", f"srcv:{s['id']}")]
+            [kb.button(f"{'⚠️' if s['username'] in missing else '📲'} @{s['username']}", f"srcv:{s['id']}")]
             for s in sources[page * PAGE : (page + 1) * PAGE]
         ]
         if pages > 1:
             previous, following = (page - 1) % pages, (page + 1) % pages
-            rows.append([kb.button("‹", f"src:{previous}"), kb.button(f"{page + 1} / {pages}", "noop"), kb.button("›", f"src:{following}")])
-        rows += [[kb.main("＋ Додати джерело", "chsa")], kb.back("ch")]
+            rows.append([kb.button("◀️", f"src:{previous}"), kb.button(f"{page + 1} / {pages}", "noop"), kb.button("▶️", f"src:{following}")])
+        rows += [[kb.main("➕ Додати джерело", "chsa")], kb.back("ch")]
         lines = ["Бот читає ці канали й готує з них пости." if sources else "Додай публічні канали, з яких брати новини."]
         if not self.s.reader.configured:
             lines.append("Збір із Telegram почнеться, коли власник додасть сесію Telegram на сервері. Новини з сайтів працюють без неї.")
         elif any(s["username"] in missing for s in sources):
-            lines.append("✕ — канал закритий, видалений або недоступний.")
-        await turn.show(f"{ui.title('Telegram-джерела', str(len(sources)))}\n\n" + "\n\n".join(lines), rows)
+            lines.append("⚠️ — канал закритий, видалений або недоступний.")
+        await turn.show(f"{ui.title('📲 Telegram-джерела', str(len(sources)))}\n\n" + "\n\n".join(lines), rows)
 
     async def _source(self, turn: Turn) -> dict:
         source = next((s for s in await self.s.workspace.list_sources(turn.uid) if s["id"] == turn.number()), None)
@@ -197,14 +197,14 @@ class ChannelScreens(Screens):
     async def source(self, turn: Turn) -> None:
         source = await self._source(turn)
         targets = await self.s.workspace.list_targets(turn.uid)
-        text = f"{ui.title('@' + source['username'])}\n\nКуди публікувати новини з цього каналу?"
+        text = f"{ui.title('📲 @' + source['username'])}\n\nКуди публікувати новини з цього каналу?"
         rows: kb.Rows = [
             [kb.button(kb.choice(t["id"] == source.get("target_id"), ui.short(_title(t), 36)), f"chsrs:{source['id']}:{t['id']}")]
             for t in targets
         ]
         if not targets:
-            text = f"{ui.title('@' + source['username'])}\n\nКанал для публікації ще не вибрано."
-        rows += [[kb.danger("✕ Прибрати джерело", f"chsx:{source['id']}")], kb.back("src")]
+            text = f"{ui.title('📲 @' + source['username'])}\n\nКанал для публікації ще не вибрано."
+        rows += [[kb.danger("🗑 Прибрати джерело", f"chsx:{source['id']}")], kb.back("src")]
         await turn.show(text, rows)
 
     async def source_route(self, turn: Turn) -> None:
@@ -215,7 +215,7 @@ class ChannelScreens(Screens):
     async def source_ask(self, turn: Turn) -> None:
         target_id = turn.number() if turn.args else None
         text = (
-            f"{ui.title('Нове джерело')}\n\nОбери канал кнопкою під полем вводу, перешли пост із нього "
+            f"{ui.title('➕ Нове джерело')}\n\nОбери канал кнопкою під полем вводу, перешли пост із нього "
             "або надішли один чи кілька:\n<code>@channel1 @channel2 t.me/channel3</code>\n\n" + ui.hint("Підходять лише публічні канали.")
         )
         back = f"cht:{target_id}" if target_id else "src"
@@ -255,8 +255,8 @@ class ChannelScreens(Screens):
 
     async def source_delete_ask(self, turn: Turn) -> None:
         source = await self._source(turn)
-        text = f"{ui.title('Прибрати джерело?')}\n\nБот перестане читати @{ui.esc(source['username'])}."
-        await turn.show(text, [[kb.danger("✕ Так, прибрати", f"chsxok:{source['id']}")], kb.back(f"srcv:{source['id']}")])
+        text = f"{ui.title('🗑 Прибрати джерело?')}\n\nБот перестане читати @{ui.esc(source['username'])}."
+        await turn.show(text, [[kb.danger("🗑 Так, прибрати", f"chsxok:{source['id']}")], kb.back(f"srcv:{source['id']}")])
 
     async def source_delete(self, turn: Turn) -> None:
         await self.s.workspace.delete_source(turn.uid, turn.number())
@@ -285,14 +285,14 @@ class ChannelScreens(Screens):
             ws = await self.s.workspace.settings(turn.uid)
         at = "{:02d}:{:02d}".format(*self.s.settings.daily_fixtures_hm)
         text = (
-            f"{ui.title('Сайти й матчі')}\n\n"
-            "<b>Новини з сайтів.</b> Бот читає стрічки спортивних медіа, вибирає найважливіше й готує пост із картинкою. "
+            f"{ui.title('🌐 Сайти й матчі')}\n\n"
+            "🌐 <b>Новини з сайтів.</b> Бот читає стрічки спортивних медіа, вибирає найважливіше й готує пост із картинкою. "
             "Сесія Telegram для цього не потрібна.\n\n"
-            f"<b>Матчі дня.</b> Щодня о {at} у канал виходить розклад головних матчів."
+            f"⚽ <b>Матчі дня.</b> Щодня о {at} у канал виходить розклад головних матчів."
         )
         rows: kb.Rows = [[kb.button(kb.toggle(ws.web_enabled, "Новини з сайтів"), "web:on")]]
         if ws.web_enabled:
             rows.append([kb.button(kb.choice(ws.web_min_score == score, label), f"web:sc:{score}") for score, label in IMPORTANCE])
-            rows.append(kb.stepper(f"до {ws.web_max_per_day} на день", "web:dl:-1", "web:dl:1"))
+            rows.append(kb.stepper(f"📰 до {ws.web_max_per_day} на день", "web:dl:-1", "web:dl:1"))
         rows += [[kb.button(kb.toggle(ws.fixtures_enabled, "Матчі дня"), "web:fx")], kb.back("ch")]
         await turn.show(text, rows)

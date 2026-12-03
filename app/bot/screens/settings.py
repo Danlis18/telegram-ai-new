@@ -16,23 +16,23 @@ PROMPTS = {
     # key: (setting, title, question, screen to return to)
     "topic": (
         "channel_topic",
-        "Про що канал",
+        "🎯 Про що канал",
         "Опиши одним реченням, про що канал і для кого. Наприклад: <i>футбол, теніс і бокс для українських уболівальників</i>.",
         "ai",
     ),
     "text": (
         "text_prompt_custom",
-        "Як писати",
+        "✍️ Як писати",
         "Опиши стиль: довжину, тон, чого уникати. AI дотримуватиметься цього в кожному пості.",
         "ai",
     ),
     "emoji": (
         "emoji_prompt_custom",
-        "Emoji",
+        "😀 Emoji",
         "Опиши, які emoji ставити і скільки. Наприклад: <i>один на початку, прапор країни</i>.",
         "ai",
     ),
-    "image": ("image_prompt_custom", "Правила для фото", "Опиши, як обробляти фото: що прибирати, а що залишати.", "pho"),
+    "image": ("image_prompt_custom", "🖼 Правила для фото", "Опиши, як обробляти фото: що прибирати, а що залишати.", "pho"),
 }
 
 
@@ -76,21 +76,21 @@ class SettingsScreens(Screens):
         key = await self.s.ai.key_status(turn.uid)
         openai = "власний" if key["custom"] else "спільний" if key["shared_available"] else "немає"
         rows: kb.Rows = [
-            [kb.button(f"Публікація · {'автоматично' if ws.publish_auto else 'вручну'}", "mode")],
-            [kb.button(f"Кількість · {ui.up_to(sum(ws.quotas.values()))} на день", "qt")],
-            [kb.button("Тексти й тематика", "ai"), kb.button("Фото", "pho")],
-            [kb.button(f"Ключ OpenAI · {openai}", "key")],
+            [kb.button(f"🚦 Публікація · {'автоматично' if ws.publish_auto else 'вручну'}", "mode")],
+            [kb.button(f"📊 Кількість · {ui.up_to(sum(ws.quotas.values()))} на день", "qt")],
+            [kb.button("✍️ Тексти й тематика", "ai"), kb.button("🖼 Фото", "pho")],
+            [kb.button(f"🔑 Ключ OpenAI · {openai}", "key")],
             [kb.button(kb.toggle(not ws.paused, "Збір новин"), "tgl:paused")],
         ]
         if self.s.settings.is_owner(turn.uid):
-            rows.append([kb.button("Користувачі", "us")])
-        rows += [[kb.button("▤ Статистика", "st"), kb.button("? Довідка", "help")], kb.back()]
-        await turn.show(f"{ui.title('Налаштування')}\n\nЗміни зберігаються одразу.", rows)
+            rows.append([kb.button("👥 Користувачі", "us")])
+        rows += [[kb.button("📈 Статистика", "st"), kb.button("❓ Довідка", "help")], kb.back()]
+        await turn.show(f"{ui.title('⚙️ Налаштування')}\n\nЗміни зберігаються одразу.", rows)
 
     async def mode(self, turn: Turn) -> None:
         ws = await self.s.workspace.settings(turn.uid)
         text = (
-            f"{ui.title('Публікація')}\n\n<b>Вручну</b>: кожен пост чекає на твоє рішення.\n\n"
+            f"{ui.title('🚦 Публікація')}\n\n<b>Вручну</b>: кожен пост чекає на твоє рішення.\n\n"
             "<b>Автоматично</b>: готові пости самі стають у чергу й виходять із вибраним інтервалом. "
             "Спочатку перевір кілька постів вручну."
         )
@@ -132,9 +132,9 @@ class SettingsScreens(Screens):
             f"Сьогодні: {item['count']}"
             for item in overview.values()
         ]
-        text = f"{ui.title('Кількість постів')}\n\n" + "\n\n".join(lines) + "\n\n" + ui.hint("Вночі, з 00:00 до 06:00, бот відпочиває.")
+        text = f"{ui.title('📊 Кількість постів')}\n\n" + "\n\n".join(lines) + "\n\n" + ui.hint("Вночі, з 00:00 до 06:00, бот відпочиває.")
         rows: kb.Rows = [[kb.button(kb.choice(current == key, preset.label), f"qtp:{key}") for key, preset in PRESETS.items()]]
-        rows.append([kb.button(f"✎ {PERIODS[key][2].split()[1]}", f"qte:{key}") for key in PERIODS])
+        rows.append([kb.button(f"✏️ {PERIODS[key][2].split()[1]}", f"qte:{key}") for key in PERIODS])
         await turn.show(text, [*rows, kb.back("set")])
 
     async def quota_preset(self, turn: Turn) -> None:
@@ -155,7 +155,7 @@ class SettingsScreens(Screens):
     async def quota(self, turn: Turn) -> None:
         period = self._period(turn)
         ws = await self.s.workspace.settings(turn.uid)
-        text = f"{ui.title('Кількість постів')}\n\n<b>{ui.esc(PERIODS[period][2])}</b>\n\nСкільки постів і з якою паузою між ними."
+        text = f"{ui.title('📊 Кількість постів')}\n\n<b>{ui.esc(PERIODS[period][2])}</b>\n\nСкільки постів і з якою паузою між ними."
         rows = [
             kb.stepper(ui.posts(ws.quotas[period]), f"qtd:{period}:-1", f"qtd:{period}:1"),
             kb.stepper(f"пауза {ws.delays[period]} хв", f"qdd:{period}:-15", f"qdd:{period}:15"),
@@ -183,12 +183,12 @@ class SettingsScreens(Screens):
             return ui.esc(ui.short(text, 120)) if text else ui.hint("стандартно")
 
         text = (
-            f"{ui.title('Тексти й тематика')}\n\n<b>Про що канал</b>\n{value(ws.channel_topic)}\n\n"
+            f"{ui.title('✍️ Тексти й тематика')}\n\n<b>Про що канал</b>\n{value(ws.channel_topic)}\n\n"
             f"<b>Як писати</b>\n{value(ws.text_prompt)}\n\n<b>Emoji</b>\n{value(ws.emoji_prompt)}"
         )
         rows = [
-            [kb.button("✎ Про що канал", "pmt:topic")],
-            [kb.button("✎ Як писати", "pmt:text"), kb.button("✎ Emoji", "pmt:emoji")],
+            [kb.button("✏️ Про що канал", "pmt:topic")],
+            [kb.button("✏️ Як писати", "pmt:text"), kb.button("✏️ Emoji", "pmt:emoji")],
             kb.back("set"),
         ]
         await turn.show(text, rows)
@@ -206,7 +206,7 @@ class SettingsScreens(Screens):
         text = f"{ui.title(title)}\n\n{question}"
         if current:
             text += f"\n\n<b>Зараз:</b>\n{ui.esc(ui.short(current, 600))}"
-        rows = [[kb.button("Повернути стандартне", f"pmt0:{kind}")]] if current else []
+        rows = [[kb.button("↩️ Повернути стандартне", f"pmt0:{kind}")]] if current else []
         await turn.ask("prompt", text, back=back, rows=rows, setting=setting, back_to=back)
 
     async def prompt(self, turn: Turn) -> None:
@@ -228,16 +228,16 @@ class SettingsScreens(Screens):
         ws = await self.s.workspace.settings(turn.uid)
         rules = ui.esc(ui.short(ws.image_prompt, 120)) if ws.image_prompt else ui.hint("стандартно")
         text = (
-            f"{ui.title('Фото')}\n\nAI прибирає з фото чужі написи й водяні знаки.\n\n<b>Правила</b>\n{rules}\n\n"
+            f"{ui.title('🖼 Фото')}\n\nAI прибирає з фото чужі написи й водяні знаки.\n\n<b>Правила</b>\n{rules}\n\n"
             f"<b>Логотип:</b> {'додано' if ws.brand_logo_b64 else 'немає'}\n"
             f"<b>Рамка поверх фото:</b> {'увімкнено' if ws.template_enabled else 'вимкнено'}"
         )
-        logo = [kb.button("✎ Замінити логотип", "logo"), kb.danger("✕ Прибрати", "logox")] if ws.brand_logo_b64 else [
-            kb.button("＋ Логотип", "logo")
+        logo = [kb.button("✏️ Замінити логотип", "logo"), kb.danger("🗑 Прибрати", "logox")] if ws.brand_logo_b64 else [
+            kb.button("➕ Логотип", "logo")
         ]  # fmt: skip
         rows = [
             [kb.button(kb.toggle(ws.photo_auto, "Обробляти фото автоматично"), "tgl:photo")],
-            [kb.button("✎ Правила", "pmt:image"), kb.button("▦ Рамки", "tpl")],
+            [kb.button("✏️ Правила", "pmt:image"), kb.button("🖼 Рамки", "tpl")],
             logo,
             kb.back("set"),
         ]
@@ -247,7 +247,7 @@ class SettingsScreens(Screens):
         raise ActionError("Надішли картинку файлом PNG")
 
     async def logo_ask(self, turn: Turn) -> None:
-        text = f"{ui.title('Логотип')}\n\nНадішли логотип файлом PNG із прозорим тлом, щонайменше 64×64."
+        text = f"{ui.title('🏷 Логотип')}\n\nНадішли логотип файлом PNG із прозорим тлом, щонайменше 64×64."
         await turn.ask("logo", text, back="pho")
 
     async def _image(self, turn: Turn) -> tuple[bytes, int, int]:
@@ -273,7 +273,7 @@ class SettingsScreens(Screens):
         await self.photos(turn)
 
     async def logo_delete_ask(self, turn: Turn) -> None:
-        await turn.show(f"{ui.title('Прибрати логотип?')}", [[kb.danger("✕ Так, прибрати", "logoxok")], kb.back("pho")])
+        await turn.show(f"{ui.title('🗑 Прибрати логотип?')}", [[kb.danger("🗑 Так, прибрати", "logoxok")], kb.back("pho")])
 
     async def logo_delete(self, turn: Turn) -> None:
         await self.s.workspace.set_setting(turn.uid, "brand_logo_b64", "")
@@ -283,15 +283,15 @@ class SettingsScreens(Screens):
     async def templates(self, turn: Turn) -> None:
         ws = await self.s.workspace.settings(turn.uid)
         items = await self.s.feedback.templates(turn.uid)
-        text = f"{ui.title('Рамки')}\n\nPNG із прозорістю, який накладається на оброблене фото."
+        text = f"{ui.title('🖼 Рамки')}\n\nPNG із прозорістю, який накладається на оброблене фото."
         rows: kb.Rows = [[kb.button(kb.toggle(ws.template_enabled, "Накладати рамку"), "tplm")]] if items else []
         for item in items:
             selected = item["id"] == ws.selected_template_id
             rows.append([kb.button(kb.choice(selected, ui.short(item["name"], 36)), f"tplv:{item['id']}")])
-        await turn.show(text, [*rows, [kb.main("＋ Додати рамку", "tplu")], kb.back("pho")])
+        await turn.show(text, [*rows, [kb.main("➕ Додати рамку", "tplu")], kb.back("pho")])
 
     async def template_ask(self, turn: Turn) -> None:
-        text = f"{ui.title('Нова рамка')}\n\nНадішли PNG файлом, без стиснення. Підпис до файла стане назвою."
+        text = f"{ui.title('🖼 Нова рамка')}\n\nНадішли PNG файлом, без стиснення. Підпис до файла стане назвою."
         await turn.ask("template", text, back="tpl")
 
     async def template_save(self, turn: Turn) -> None:
@@ -315,11 +315,11 @@ class SettingsScreens(Screens):
         if item is None:
             raise ActionError("Рамку не знайдено")
         rows = [
-            [kb.main("● Використовувати цю", f"tpls:{item['id']}")],
-            [kb.danger("✕ Видалити рамку", f"tpld:{item['id']}")],
+            [kb.main("⭐ Використовувати цю", f"tpls:{item['id']}")],
+            [kb.danger("🗑 Видалити рамку", f"tpld:{item['id']}")],
             kb.back("tpl"),
         ]
-        await turn.show(f"{ui.title('Рамка')}\n\n{ui.esc(ui.short(item['name'], 100))}", rows)
+        await turn.show(f"{ui.title('🖼 Рамка')}\n\n{ui.esc(ui.short(item['name'], 100))}", rows)
 
     async def template_select(self, turn: Turn) -> None:
         await self.s.workspace.set_setting(turn.uid, "selected_template_id", str(turn.number()))
@@ -342,17 +342,17 @@ class SettingsScreens(Screens):
             state = "Використовується спільний ключ власника бота"
         else:
             state = "Ключа немає, тому AI не працює"
-        text = f"{ui.title('Ключ OpenAI')}\n\n{state}.\n\nСвій ключ зберігається зашифрованим, повідомлення з ним бот одразу видаляє."
+        text = f"{ui.title('🔑 Ключ OpenAI')}\n\n{state}.\n\nСвій ключ зберігається зашифрованим, повідомлення з ним бот одразу видаляє."
         rows = [
-            [kb.button("✎ Замінити ключ" if status["custom"] else "＋ Додати свій ключ", "keya")],
-            [kb.danger("✕ Видалити ключ", "keyx")] if status["custom"] else [],
+            [kb.button("✏️ Замінити ключ" if status["custom"] else "➕ Додати свій ключ", "keya")],
+            [kb.danger("🗑 Видалити ключ", "keyx")] if status["custom"] else [],
             kb.back("set"),
         ]
         await turn.show(text, rows)
 
     async def key_ask(self, turn: Turn) -> None:
         text = (
-            f"{ui.title('Ключ OpenAI')}\n\nСтвори ключ на <code>platform.openai.com</code> і надішли його сюди. Він починається з "
+            f"{ui.title('🔑 Ключ OpenAI')}\n\nСтвори ключ на <code>platform.openai.com</code> і надішли його сюди. Він починається з "
             "<code>sk-</code>.\n\nБот перевірить ключ, збереже зашифрованим і видалить твоє повідомлення."
         )
         await turn.ask("api_key", text, back="key")
@@ -376,8 +376,8 @@ class SettingsScreens(Screens):
         await self.key(turn)
 
     async def key_delete_ask(self, turn: Turn) -> None:
-        text = f"{ui.title('Видалити ключ?')}\n\nЯкщо спільного ключа немає, AI перестане писати тексти."
-        await turn.show(text, [[kb.danger("✕ Так, видалити", "keyxok")], kb.back("key")])
+        text = f"{ui.title('🗑 Видалити ключ?')}\n\nЯкщо спільного ключа немає, AI перестане писати тексти."
+        await turn.show(text, [[kb.danger("🗑 Так, видалити", "keyxok")], kb.back("key")])
 
     async def key_delete(self, turn: Turn) -> None:
         await self.s.ai.delete_workspace_key(turn.uid)

@@ -117,9 +117,9 @@ class BotApplication:
         if update.callback_query:
             await update.callback_query.answer("Немає доступу", show_alert=True)
         elif update.effective_message and user:
-            copy = Btn("⧉ Скопіювати ID", copy_text=CopyTextButton(str(user.id)))
+            copy = Btn("📋 Скопіювати ID", copy_text=CopyTextButton(str(user.id)))
             await update.effective_message.reply_text(
-                f"{ui.title('Немає доступу')}\n\nТвій ID: <code>{user.id}</code>\n\nНадішли його власнику бота, щоб отримати доступ.",
+                f"{ui.title('⛔ Немає доступу')}\n\nТвій ID: <code>{user.id}</code>\n\nНадішли його власнику бота, щоб отримати доступ.",
                 parse_mode="HTML",
                 reply_markup=kb.markup([[copy]]),
             )
@@ -160,7 +160,7 @@ class BotApplication:
             return
         await turn.end_question()
         # Untracked on purpose: deleting this message would also remove the keyboard it carries.
-        await turn.send(f"<code>{ui.PROMPT}</code> <b>{ui.esc(self.s.settings.brand_name)}</b> на зв’язку", kb.navigation(), track=False)
+        await turn.send(f"{ui.brand(self.s.settings.brand_name)} на зв’язку", kb.navigation(), track=False)
         picker = OPEN_CHANNEL_PICKER in (context.args or [])
         await self._run(turn.fresh(), self.channels.target_ask if picker else self.home.home)
 
@@ -185,7 +185,7 @@ class BotApplication:
     async def cmd_id(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Works without access: this is how a new person learns the ID to send to the owner."""
         user_id = update.effective_user.id
-        copy = Btn("⧉ Скопіювати", copy_text=CopyTextButton(str(user_id)))
+        copy = Btn("📋 Скопіювати", copy_text=CopyTextButton(str(user_id)))
         await update.effective_message.reply_text(f"Твій ID: <code>{user_id}</code>", parse_mode="HTML", reply_markup=kb.markup([[copy]]))
 
     # ---- buttons, pickers and messages ------------------------------------------------------------------

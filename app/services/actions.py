@@ -225,7 +225,7 @@ class PostActions:
         if not outcome.ok:
             await self.cards.notify(
                 user_id,
-                f"<b>{'Telegram не підтвердив публікацію' if outcome.uncertain else 'Не вдалося опублікувати пост'}</b>\n\n"
+                f"⚠️ <b>{'Telegram не підтвердив публікацію' if outcome.uncertain else 'Не вдалося опублікувати пост'}</b>\n\n"
                 f"{html.escape(outcome.error[:600])}\n\n"
                 + (
                     "<i>Перевір канал, перш ніж повторювати: пост міг вийти.</i>"

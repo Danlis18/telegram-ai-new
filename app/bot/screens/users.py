@@ -30,10 +30,10 @@ class UserScreens(Screens):
             if user["role"] == "owner":
                 continue
             rows.append([kb.button(kb.toggle(bool(user["is_active"]), ui.short(self._name(user), 40)), f"usv:{user['telegram_user_id']}")])
-        text = f"{ui.title('Користувачі')}\n\n" + (
+        text = f"{ui.title('👥 Користувачі')}\n\n" + (
             "У кожного свої канали, джерела, налаштування й ліміти." if rows else "Поки що ботом користуєшся лише ти."
         )
-        await turn.show(text, [*rows, [kb.main("＋ Додати людину", "usa")], kb.back("set")])
+        await turn.show(text, [*rows, [kb.main("➕ Додати людину", "usa")], kb.back("set")])
 
     async def _user(self, turn: Turn) -> dict:
         self._owner_only(turn)
@@ -45,9 +45,11 @@ class UserScreens(Screens):
     async def user(self, turn: Turn) -> None:
         user = await self._user(turn)
         active = bool(user["is_active"])
-        text = f"{ui.title(self._name(user))}\n\nID: <code>{user['telegram_user_id']}</code>\nДоступ: {'є' if active else 'вимкнено'}"
+        text = (
+            f"{ui.title('👤 ' + self._name(user))}\n\nID: <code>{user['telegram_user_id']}</code>\nДоступ: {'є' if active else 'вимкнено'}"
+        )
         data = f"ust:{user['telegram_user_id']}"
-        await turn.show(text, [[kb.danger("✕ Забрати доступ", data) if active else kb.main("✓ Дати доступ", data)], kb.back("us")])
+        await turn.show(text, [[kb.danger("🚫 Забрати доступ", data) if active else kb.main("✅ Дати доступ", data)], kb.back("us")])
 
     async def switch(self, turn: Turn) -> None:
         user = await self._user(turn)
@@ -59,7 +61,7 @@ class UserScreens(Screens):
     async def add_ask(self, turn: Turn) -> None:
         self._owner_only(turn)
         text = (
-            f"{ui.title('Нова людина')}\n\nОбери її кнопкою під полем вводу або надішли її ID та ім’я:\n<code>123456789 Олена</code>\n\n"
+            f"{ui.title('➕ Нова людина')}\n\nОбери її кнопкою під полем вводу або надішли її ID та ім’я:\n<code>123456789 Олена</code>\n\n"
             + ui.hint("Свій ID людина дізнається в цьому боті командою /id.")
         )
         await turn.ask_with_picker("user_add", text, kb.pick_user(), "Обери людину кнопкою під полем вводу ↓", back="us")

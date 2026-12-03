@@ -16,9 +16,14 @@ def esc(value: object) -> str:
 
 
 def title(text: str, note: str = "") -> str:
-    """``>_ Черга · 5 постів`` style first line of a screen."""
+    """``📰 Пости · 5`` style first line of a screen: the emoji is part of ``text``."""
     suffix = f" · {esc(note)}" if note else ""
-    return f"<code>{PROMPT}</code> <b>{esc(text)}</b>{suffix}"
+    return f"<b>{esc(text)}</b>{suffix}"
+
+
+def brand(name: str) -> str:
+    """The product name with the terminal prompt: the one place the code look remains in the chat."""
+    return f"<code>{PROMPT}</code> <b>{esc(name)}</b>"
 
 
 def kv(rows: list[tuple[str, object]]) -> str:
@@ -34,11 +39,11 @@ def hint(text: str) -> str:
 
 
 def ok(text: str) -> str:
-    return f"✓ {esc(text)}"
+    return f"✅ {esc(text)}"
 
 
 def err(text: str) -> str:
-    return f"✕ {esc(text)}"
+    return f"⚠️ {esc(text)}"
 
 
 def bar(done: int, total: int, width: int = 10) -> str:

@@ -8,6 +8,7 @@ import ast
 import io
 import itertools
 import re
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +35,12 @@ from app.services.policy import QuotaPolicy
 from app.services.publishing.service import PublishingService
 
 OWNER = 1001
+
+
+def starts_with_icon(text: str) -> bool:
+    return bool(text) and unicodedata.category(text[0]) in {"So", "Sm"} and ord(text[0]) > 0x2000
+
+
 NASTY = 'A & B <script> "q" <b>'
 
 
@@ -48,6 +55,7 @@ class Chat:
         self.keyboard: ReplyKeyboardMarkup | None = None
         self.next_id = itertools.count(100)
         self.texts: list[str] = []
+        self.history: list[SimpleNamespace] = []  # every keyboard ever shown, also of deleted messages
 
     def _check(self, text, markup):
         assert utf16_len(plain_multiline(text)) <= 4096  # Telegram counts the visible text
@@ -63,6 +71,7 @@ class Chat:
     def _add(self, text, markup, *, media=False):
         self._check(text, markup)
         message_id = next(self.next_id)
+        self.history.append(SimpleNamespace(reply_markup=markup))
 
         async def edit_text(new, **kwargs):
             return await self.edit_message_text(new, OWNER, message_id)
@@ -86,6 +95,7 @@ class Chat:
         if message_id not in self.messages:
             raise BadRequest("Message to edit not found")
         self._check(text, reply_markup)
+        self.history.append(SimpleNamespace(reply_markup=reply_markup))
         self.messages[message_id].text, self.messages[message_id].reply_markup = text, reply_markup
         return self.messages[message_id]
 
@@ -94,6 +104,7 @@ class Chat:
         self.messages[message_id].caption, self.messages[message_id].reply_markup = caption, reply_markup
 
     async def edit_message_reply_markup(self, chat_id, message_id, *, reply_markup=None):
+        self.history.append(SimpleNamespace(reply_markup=reply_markup))
         self.messages[message_id].reply_markup = reply_markup
 
     async def delete_message(self, chat_id, message_id):
@@ -304,6 +315,20 @@ async def test_every_reachable_button_works(world, monkeypatch):
                     (removing if name in destructive else queue).append(found)
     for data in removing:
         await world.me.press(data, world.chat._add("<b>source</b>", kb.markup([[kb.button("x", data)]])))
+    labels = {b.text for m in world.chat.history for row in getattr(m.reply_markup, "inline_keyboard", ()) for b in row}
+    plain = [
+        text
+        for text in labels
+        if not starts_with_icon(text) and not text.endswith("➡️") and text != "x" and not re.fullmatch(r"\+\d+ (хв|год)|\d+ / \d+", text)
+    ]
+    noop = {
+        b.text
+        for m in world.chat.history
+        for row in getattr(m.reply_markup, "inline_keyboard", ())
+        for b in row
+        if b.callback_data == "noop"
+    }
+    assert set(plain) <= noop, f"every button starts with its icon: {sorted(set(plain) - noop)}"
 
     assert not unknown, f"buttons without a handler: {unknown}"
     assert not errors, errors
@@ -361,7 +386,7 @@ async def test_first_run_leads_from_start_to_the_first_published_post(empty):
     assert "крок 1 з 4" in chat.last.text and "chta" in chat.buttons()
 
     await me.press("chta")
-    assert "⇄ Вибрати канал" in chat.picker_labels()
+    assert "📢 Вибрати канал" in chat.picker_labels()
     await me.pick(chat_shared=SimpleNamespace(request_id=kb.PICK_CHANNEL, chat_id=-100123, username=None))
     assert chat.picker_labels() == [kb.NAV_POSTS, kb.NAV_MENU], "the usual buttons come back"
     assert [t["channel_ref"] for t in await s.workspace.list_targets(OWNER)] == ["-100123"]
@@ -492,7 +517,7 @@ async def test_answer_is_saved_shown_and_cleaned_up(world):
     await me.write("Пиши коротко")
     assert (await world.s.workspace.settings(OWNER)).text_prompt == "Пиши коротко"
     assert set(chat.messages) == before, "no extra messages are left behind"
-    assert "✓ Збережено" in chat.last.text and "Пиши коротко" in chat.last.text
+    assert "✅ Збережено" in chat.last.text and "Пиши коротко" in chat.last.text
 
 
 async def test_openai_key_question_accepts_one_message_only(world):
@@ -556,7 +581,7 @@ async def test_image_answers(world):
     await me.send_file(png((32, 32)))
     assert "замалий" in world.chat.last.text
     await me.send_file(b"broken")
-    assert world.chat.last.text.startswith("✕")
+    assert world.chat.last.text.startswith("⚠️")
     await me.send_file(png())
     assert (await s.workspace.settings(OWNER)).brand_logo_b64 not in ("", "AAAA")
     await me.press("tpl")
