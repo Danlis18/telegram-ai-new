@@ -142,3 +142,49 @@ async def test_queue_uses_the_first_free_gap_of_the_same_channel(repos):
     sent = await posts.create(OWNER, source="s", source_message_id=2, original_text="sent", status="published")
     await posts.update(OWNER, sent, published_at=to_db(now - timedelta(minutes=45)), published_target="@main")
     assert await slot({"id": first, "source": "s"}) == 0.25
+
+
+def _string_session() -> str:
+    from telethon.crypto import AuthKey
+    from telethon.sessions import StringSession
+
+    session = StringSession()
+    session.set_dc(2, "149.154.167.51", 443)
+    session.auth_key = AuthKey(bytes(256))
+    return session.save()
+
+
+async def test_premium_account_can_be_connected_with_a_string_session():
+    from app.core.health import HealthRegistry
+    from app.services.publishing.senders import PremiumSender
+
+    publisher, reader = _string_session(), _string_session() + "x"
+
+    def sender(**env):
+        settings = Settings(_env_file=None, telegram_bot_token="1:x", **env)
+        return PremiumSender(settings, HealthRegistry(), None)
+
+    assert not sender().configured
+    connected = sender(telegram_publisher_session=publisher, telegram_api_id=1, telegram_api_hash="h", telegram_session=reader)
+    assert connected.configured and type(connected._build()).__module__.startswith("telethon")
+
+    same = sender(telegram_publisher_session=publisher, telegram_api_id=1, telegram_api_hash="h", telegram_session=publisher)
+    with pytest.raises(RuntimeError, match="same as TELEGRAM_SESSION"):
+        same._build()
+    with pytest.raises(RuntimeError, match="needs TELEGRAM_API_ID"):
+        sender(telegram_publisher_session=publisher)._build()
+
+
+async def test_a_failed_premium_start_is_reported_without_the_session(monkeypatch):
+    from app.core.health import HealthRegistry
+    from app.services.publishing import senders
+
+    publisher = _string_session()
+    health = HealthRegistry()
+    settings = Settings(_env_file=None, telegram_bot_token="1:x", telegram_publisher_session=publisher, telegram_session=publisher)
+    monkeypatch.setattr(senders.log, "exception", lambda *a, **k: None)
+    sender = senders.PremiumSender(settings, health, None)
+    await sender.start()
+    state = health.get("premium_publisher")
+    assert not sender.online and state["status"] == "error" and "separate session" in state["detail"]
+    assert publisher not in str(state) and publisher not in sender.error

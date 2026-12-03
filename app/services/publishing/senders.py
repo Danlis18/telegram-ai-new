@@ -155,7 +155,24 @@ class PremiumSender:
 
     @property
     def configured(self) -> bool:
-        return bool(self.settings.publisher_session_b64)
+        return bool(self.settings.telegram_publisher_session or self.settings.publisher_session_b64)
+
+    def _build(self):
+        """A string session (``TELEGRAM_PUBLISHER_SESSION``) or a desktop session file (``…_FILE_B64``)."""
+        s = self.settings
+        if s.telegram_publisher_session:
+            if s.telegram_publisher_session == s.telegram_session:
+                # Two connections with one session make Telegram revoke it, and collection would stop too.
+                raise RuntimeError("TELEGRAM_PUBLISHER_SESSION is the same as TELEGRAM_SESSION: create a separate session")
+            if not (s.telegram_api_id and s.telegram_api_hash):
+                raise RuntimeError("TELEGRAM_PUBLISHER_SESSION needs TELEGRAM_API_ID and TELEGRAM_API_HASH")
+            from telethon import TelegramClient
+            from telethon.sessions import StringSession
+
+            return TelegramClient(StringSession(s.telegram_publisher_session), s.telegram_api_id, s.telegram_api_hash, proxy=s.proxy)
+        from opentele2.tl import TelegramClient
+
+        return TelegramClient(str(Path(s.publisher_session_file_path)), proxy=s.proxy)
 
     async def ensure_online(self) -> bool:
         """Reconnect an offline Premium account (at most once a minute) instead of waiting for a restart."""
@@ -167,19 +184,18 @@ class PremiumSender:
         return self.online
 
     async def start(self) -> None:
-        payload = self.settings.publisher_session_b64
-        if not payload:
+        if not self.configured:
             self.health.mark("premium_publisher", WARNING, "not configured")
             return
+        payload = self.settings.publisher_session_b64
         self._last_start = time.monotonic()
         try:
             await self.stop()
             await ensure_proxy(self.settings)
-            from opentele2.tl import TelegramClient
-
-            path = Path(self.settings.publisher_session_file_path)
-            await asyncio.to_thread(_write_session, path, base64.b64decode(payload))
-            self.client = TelegramClient(str(path), proxy=self.settings.proxy)
+            if payload and not self.settings.telegram_publisher_session:
+                path = Path(self.settings.publisher_session_file_path)
+                await asyncio.to_thread(_write_session, path, base64.b64decode(payload))
+            self.client = self._build()
             await self.client.connect()
             if not await self.client.is_user_authorized():
                 raise RuntimeError("Publisher .session is not authorized")

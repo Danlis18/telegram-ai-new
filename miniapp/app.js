@@ -581,7 +581,9 @@
     const t = findTarget(id);
     page(t.title, `<div class="card"><p>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.channel_ref)}</a>` : esc(t.channel_ref)}</p><p class="dim">Джерел: ${t.source_count}</p></div>
       <h3>Підпис під постами</h3><label class="field" style="margin:0"><textarea id="signature" placeholder="Без підпису">${esc(t.signature_html)}</textarea></label>
-      <p class="dim" style="margin-top:6px">Можна &lt;b&gt;, &lt;i&gt; і посилання &lt;a href="https://…"&gt;. Premium emoji зручніше додати в чаті з ботом.</p>
+      <p class="dim" style="margin-top:6px">${t.signature_html.includes("<tg-emoji")
+        ? "У підписі є преміум-емодзі: тут вони показані кодом. Змінювати такий підпис зручніше в чаті з ботом."
+        : "Можна &lt;b&gt;, &lt;i&gt; і посилання &lt;a href=\"https://…\"&gt;. Преміум-емодзі додаються в чаті з ботом."}</p>
       <div class="btns">${button("Зберегти підпис", `data-action="save-signature" data-id="${t.id}"`, "primary")}
       ${t.is_default ? "" : button(labelled("star", "Зробити основним"), `data-action="default-channel" data-id="${t.id}"`)}
       ${button(labelled("trash", "Прибрати канал"), `data-action="remove-channel" data-id="${t.id}"`, "danger")}</div>`);

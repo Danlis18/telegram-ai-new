@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     telegram_session_file_b64: str | None = None
     session_file_path: str = "data/telegram_reader.session"
     publisher_session_file_path: str = "data/telegram_publisher.session"
+    telegram_publisher_session: str | None = None  # string session of a Premium account, see scripts/create_session.py
 
     telegram_proxy_host: str | None = None
     telegram_proxy_port: int | None = None
@@ -127,7 +128,9 @@ class Settings(BaseSettings):
         number = max(low, min(high, number))
         return int(number) if isinstance(default, int) else number
 
-    @field_validator("openai_api_key", "telegram_session", "telegram_session_file_b64", "app_secret", mode="before")
+    @field_validator(
+        "openai_api_key", "telegram_session", "telegram_session_file_b64", "telegram_publisher_session", "app_secret", mode="before"
+    )
     @classmethod
     def _blank_to_none(cls, value):
         if isinstance(value, str) and not value.strip():
