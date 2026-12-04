@@ -172,7 +172,7 @@ class Person:
         return message
 
     async def write(self, text, **extra):
-        await self.app.on_message(self._update(message=self._message(text=text, text_html=text, **extra)), self.context)
+        await self.app.on_message(self._update(message=self._message(**{"text": text, "text_html": text, **extra})), self.context)
 
     async def command(self, handler, *args):
         self.context.args = list(args)
@@ -737,3 +737,38 @@ def test_group_messages_are_ignored(world):
         return any(h.check_update(Update(1, message=message)) for h in handlers)
 
     assert accepted("private") and not accepted("supergroup") and not accepted("group")
+
+
+async def test_signature_keeps_premium_emoji_and_says_where_they_show(world):
+    """A signature typed with Premium emoji keeps them, and the screen says the channel needs a Premium account."""
+    me, chat, s = world.me, world.chat, world.s
+    await me.command(world.app.cmd_channels)
+    await me.press(f"cht:{world.main}")
+    await me.press(f"chsg:{world.main}")
+    html = '<tg-emoji emoji-id="5368324170671202286">🌟</tg-emoji> <a href="https://t.me/sports_news_ua">SPORTS NEWS</a> → на зв’язку'
+    await me.write("🌟 SPORTS NEWS → на зв’язку", text_html=html)
+    stored = (await s.workspace.get_target(OWNER, world.main))["signature_html"]
+    assert 'emoji-id="5368324170671202286"' in stored and 'href="https://t.me/sports_news_ua"' in stored
+    screen = chat.last.text
+    assert "Преміум-емодзі в підписі: 1" in screen and 'emoji-id="5368324170671202286"' in screen
+    assert "Premium-акаунт зараз не на зв’язку" in screen  # the fixture has a configured account that is offline
+
+    s.premium.configured = False
+    await me.press("ch")
+    await me.press(f"cht:{world.main}")
+    assert "Бот не може ставити їх у канал" in chat.last.text
+    s.premium.online, s.premium.username = True, "my_premium"
+    await me.press("ch")
+    await me.press(f"cht:{world.main}")
+    assert "через Premium-акаунт @my_premium" in chat.last.text
+
+    before = len(chat.messages)
+    await me.press(f"chsgp:{world.main}")
+    assert len(chat.messages) == before + 1, "the preview is a new message, not an edit"
+    assert chat.last.text.endswith(stored) and "…текст новини…" in chat.last.text
+
+
+async def test_signature_without_premium_emoji_has_no_premium_note(world):
+    await world.me.command(world.app.cmd_channels)
+    await world.me.press(f"cht:{world.main}")
+    assert "Преміум-емодзі" not in world.chat.last.text

@@ -7,8 +7,10 @@ import re
 from app.bot import keyboards as kb
 from app.bot import ui
 from app.bot.turn import Handler, Screens, Turn
+from app.core.text import count_custom_emoji
 from app.services.actions import ActionError
 from app.services.overview import OFF, OFFLINE, ONLINE
+from app.services.publishing.formatter import render_post
 
 PAGE = 8
 IMPORTANCE = ((80, "Лише головне"), (70, "Важливе"), (62, "Більше новин"))
@@ -36,6 +38,7 @@ class ChannelScreens(Screens):
             "chtd": self.target_default,
             "chsg": self.signature_ask,
             "chsg0": self.signature_clear,
+            "chsgp": self.signature_preview,
             "chtx": self.target_delete_ask,
             "chtxok": self.target_delete,
             "src": self.sources,
@@ -89,13 +92,42 @@ class ChannelScreens(Screens):
             f"{' · основний' if target['is_default'] else ''}\n"
             f"Джерел: {len(sources)}\n\n<b>Підпис під постами</b>\n{signature}"
         )
+        if premium := self._premium_note(target.get("signature_html")):
+            text += f"\n\n{premium}"
         rows = [
             [kb.button("✍️ Підпис", f"chsg:{target['id']}"), kb.button("➕ Джерело сюди", f"chsa:{target['id']}")],
+            [kb.button("👁 Як виглядатиме кінець поста", f"chsgp:{target['id']}")] if target.get("signature_html") else [],
             [] if target["is_default"] else [kb.button("⭐ Зробити основним", f"chtd:{target['id']}")],
             [kb.danger("🗑 Прибрати канал", f"chtx:{target['id']}")],
             kb.back("ch"),
         ]
         await turn.show(text, rows)
+
+    def _premium_note(self, signature: str | None) -> str:
+        """Where the Premium emoji of a signature will really be visible."""
+        count = count_custom_emoji(signature)
+        if not count:
+            return ""
+        premium = self.s.premium
+        if premium.online:
+            where = f"У канал вони підуть через Premium-акаунт @{ui.esc(getattr(premium, 'username', ''))}."
+        elif premium.configured:
+            where = "Premium-акаунт зараз не на зв’язку: пости чекатимуть на нього, щоб емодзі не загубилися."
+        else:
+            where = (
+                "Бот не може ставити їх у канал: Telegram дозволяє преміум-емодзі в каналах лише акаунтам із Premium. "
+                "Поки не підключено Premium-акаунт, у каналі буде звичайний емодзі."
+            )
+        return f"✨ Преміум-емодзі в підписі: {count}. {where}\n" + ui.hint(
+            "Тут, у чаті, бот показує їх, лише якщо акаунт, що створив бота, має Telegram Premium."
+        )
+
+    async def signature_preview(self, turn: Turn) -> None:
+        """A new message, not an edit: shows exactly what this chat can display of the post ending."""
+        target = await self._target(turn, turn.number())
+        ending = render_post("<i>…текст новини…</i>", target.get("signature_html"))
+        await turn.send(f"👁 <b>Кінець поста в «{ui.esc(_title(target))}»:</b>\n\n{ending}", kb.markup([[kb.button("✖️ Закрити", "del")]]))
+        await turn.toast()
 
     async def target_ask(self, turn: Turn) -> None:
         text = (
@@ -134,7 +166,7 @@ class ChannelScreens(Screens):
         target = await self._target(turn, turn.number())
         text = (
             f"{ui.title('✍️ Підпис', _title(target))}\n\nНадішли текст, який буде в кінці кожного поста цього каналу. "
-            "Можна з посиланнями, жирним і Premium emoji."
+            "Можна з посиланнями, жирним і преміум-емодзі: вони збережуться."
         )
         rows = [[kb.button("🚫 Без підпису", f"chsg0:{target['id']}")]] if target.get("signature_html") else []
         await turn.ask("signature", text, back=f"cht:{target['id']}", rows=rows, target_id=target["id"])
