@@ -670,7 +670,7 @@
     system: ["Стан системи", async () => {
       await loadBoot();
       const { system, overview: o } = state.boot;
-      const names = { bot: "Бот", api: "Сервер застосунку", reader: "Збір із Telegram", premium_publisher: "Premium-акаунт", scheduler: "Черга публікацій", web_discovery: "Новини з сайтів", daily_fixtures: "Матчі дня", storage: "Сховище", backup: "Резервні копії", chat_cleanup: "Прибирання чату", runtime: "Система" };
+      const names = { bot: "Бот", api: "Сервер застосунку", reader: "Збір із Telegram", premium_publisher: "Premium-акаунт", scheduler: "Черга публікацій", web_discovery: "Новини з сайтів", daily_fixtures: "Матчі дня", collection_report: "Звіт збору", collection: "Збір за 15 хв", storage: "Сховище", backup: "Резервні копії", chat_cleanup: "Прибирання чату", runtime: "Система" };
       const words = { online: "працює", running: "працює", warning: "не налаштовано", error: "помилка", stopped: "зупинено" };
       const services = Object.entries(system.services).map(([name, v]) => {
         const level = v.status === "online" || v.status === "running" ? "ok" : v.status === "error" ? "bad" : "warn";

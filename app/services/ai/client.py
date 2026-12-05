@@ -28,9 +28,14 @@ class AIUnavailable(RuntimeError):
     """No usable API key for this workspace."""
 
 
+def is_quota_message(text: str) -> bool:
+    """OpenAI's own words for an account without money left."""
+    lowered = text.casefold()
+    return any(marker in lowered for marker in ("insufficient_quota", "credit_balance_exhausted", "no credits remaining"))
+
+
 def quota_exhausted(exc: BaseException) -> bool:
-    text = str(exc).casefold()
-    return any(marker in text for marker in ("insufficient_quota", "credit_balance_exhausted", "no credits remaining"))
+    return is_quota_message(str(exc))
 
 
 class OpenAIRouter:
