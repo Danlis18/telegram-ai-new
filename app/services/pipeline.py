@@ -14,6 +14,7 @@ from app.core.timeutil import utc_now
 from app.db import PostsRepo, WorkspaceRepo
 from app.db.posts import ADVERTISING, AI_ERROR, DUPLICATE, RAW, READY, RECEIVED, REJECTED
 from app.services.ai.editor import AIEditor
+from app.services.collection_report import CollectionReport
 from app.services.policy import QuotaPolicy, advertising_reason, dedupe_key, is_blocked_geo, is_near_duplicate, is_russia_related
 
 log = logging.getLogger(__name__)
@@ -64,7 +65,15 @@ class Outcome:
 
 class Pipeline:
     def __init__(
-        self, settings: Settings, posts: PostsRepo, workspace: WorkspaceRepo, quotas: QuotaPolicy, editor: AIEditor, cards, actions
+        self,
+        settings: Settings,
+        posts: PostsRepo,
+        workspace: WorkspaceRepo,
+        quotas: QuotaPolicy,
+        editor: AIEditor,
+        cards,
+        actions,
+        report: CollectionReport | None = None,
     ) -> None:
         self.settings = settings
         self.posts = posts
@@ -73,6 +82,7 @@ class Pipeline:
         self.editor = editor
         self.cards = cards
         self.actions = actions
+        self.report = report
         self._locks: dict[int, asyncio.Lock] = {}
 
     def _lock(self, user_id: int) -> asyncio.Lock:
@@ -81,10 +91,13 @@ class Pipeline:
     async def process(self, candidate: Candidate, user_id: int, *, bypass_cooldown: bool = False) -> Outcome:
         async with self._lock(user_id):
             try:
-                return await self._process(candidate, user_id, bypass_cooldown=bypass_cooldown)
+                outcome = await self._process(candidate, user_id, bypass_cooldown=bypass_cooldown)
             except Exception:
                 log.exception("Pipeline failed source=%s msg=%s user=%s", candidate.source, candidate.message_id, user_id)
-                return Outcome("error")
+                outcome = Outcome("error")
+        if self.report is not None:
+            self.report.record(candidate.source, outcome.status, outcome.reason)
+        return outcome
 
     async def _process(self, candidate: Candidate, user_id: int, *, bypass_cooldown: bool) -> Outcome:
         ws = await self.workspace.settings(user_id)

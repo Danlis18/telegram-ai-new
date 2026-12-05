@@ -202,6 +202,7 @@ class WebDiscovery:
         self.health = health
         self._validators: dict[str, tuple[str, str]] = {}
         self._feed_items: dict[str, list[WebItem]] = {}
+        self._unavailable: set[str] = set()
         self._http = httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT}, follow_redirects=True, timeout=20, limits=httpx.Limits(max_connections=8)
         )
@@ -223,7 +224,9 @@ class WebDiscovery:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             log.info("Feed unavailable %s: %s", name, exc)
+            self._unavailable.add(name)
             return self._feed_items.get(url, [])
+        self._unavailable.discard(name)
         items = parse_feed(response.content, name, authority)
         self._validators[url] = (response.headers.get("ETag", ""), response.headers.get("Last-Modified", ""))
         self._feed_items[url] = items
@@ -308,38 +311,49 @@ class WebDiscovery:
     async def run_once(self) -> dict[int, int]:
         users = await self.workspace.users_with_setting("web_sources_enabled", "true")
         if not users:
+            log.info("Web discovery: news from sites are off in every workspace")
+            self.health.mark("web_discovery", ONLINE, "off in every workspace", last_run=utc_now().isoformat(timespec="seconds"))
             return {}
         ranked = await self.ranked(10)
         accepted: dict[int, int] = {}
+        notes: list[str] = []
         start_of_day = datetime.now(self.settings.tz).replace(hour=0, minute=0, second=0, microsecond=0)
         for uid in users:
             ws = await self.workspace.settings(uid)
             today = await self.posts.count_active_between(uid, start_of_day, start_of_day + timedelta(days=1), source_prefix="web:")
             if today >= ws.web_max_per_day:
+                notes.append(f"user {uid}: daily limit {today}/{ws.web_max_per_day}")
                 continue
+            note = f"nothing scores {ws.web_min_score}+"
             for cluster, score in ranked:
                 if score < ws.web_min_score:
                     break
                 if await self.posts.has_origin(uid, [item.url for item in cluster.items]):
+                    note = "the important stories are already taken"
                     continue
                 candidate = self.candidate(cluster, score)
                 candidate.creative = self._creative(cluster)
                 outcome = await self.pipeline.process(candidate, uid)
+                note = outcome.status
                 if outcome.status == "ready":
                     accepted[uid] = accepted.get(uid, 0) + 1
                     break  # one web post per cycle keeps the feed balanced
                 if outcome.status in {"quota", "paused"}:
                     break
-        self.health.mark("web_discovery", ONLINE, f"{len(ranked)} ranked stories", last_run=utc_now().isoformat(timespec="seconds"))
+            notes.append(f"user {uid}: {note}")
+        best = f"{ranked[0][1]:.0f}" if ranked else "-"
+        feeds = f"{len(FEEDS) - len(self._unavailable)}/{len(FEEDS)} feeds"
+        log.info("Web discovery: %d stories from %s, best score %s; %s", len(ranked), feeds, best, "; ".join(notes))
+        self.health.mark(
+            "web_discovery", ONLINE, f"{len(ranked)} stories, best {best}, {feeds}", last_run=utc_now().isoformat(timespec="seconds")
+        )
         return accepted
 
     async def run(self) -> None:
         await asyncio.sleep(self.settings.web_news_initial_delay_seconds)
         while True:
             try:
-                result = await self.run_once()
-                if result:
-                    log.info("Web discovery accepted %s", result)
+                await self.run_once()
             except Exception:
                 log.exception("Web discovery cycle failed")
             await asyncio.sleep(self.settings.web_news_interval_seconds)
