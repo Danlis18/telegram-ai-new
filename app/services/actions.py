@@ -128,14 +128,14 @@ class PostActions:
             ws = await self.workspace.settings(user_id)
             photo_failed = False
             if ws.photo_auto and photos:
-                result = await self.clean_photos(user_id, post_id)  # AI cleaning puts the logo on itself
+                result = await self.clean_photos(user_id, post_id)  # the AI cleaning also crops and brands
                 photo_failed = bool(result.failures) and not result.edited
             if photos:  # also when the AI cleaning failed: the person sees the post as it would go out
                 try:
-                    await self.brand_photos(user_id, post_id)
+                    await self.finish_photos(user_id, post_id)
                 except Exception:
-                    # Without its logo the post is not published by itself: it waits for the person.
-                    log.warning("Logo was not put on post=%s", post_id, exc_info=True)
+                    # Not ours yet (a foreign card, no logo): it is not published by itself, it waits for the person.
+                    log.warning("Photos of post=%s were not finished", post_id, exc_info=True)
                     photo_failed = True
             if (ws.publish_auto or publish) and not photo_failed:
                 await self.enqueue(user_id, post_id)
@@ -193,21 +193,24 @@ class PostActions:
             await self.cards.refresh(user_id, post_id)
         return result
 
-    async def brand_photos(self, user_id: int, post_id: int) -> int:
-        """Put the workspace logo (and template) on photos that do not have it yet. Done by code: free.
+    async def finish_photos(self, user_id: int, post_id: int) -> int:
+        """Make the photos ours, by code and for free: cut off another channel's branded card around
+        the photo (its logo, a bookmaker banner, a label), then put on the workspace logo and template.
+        Photos the AI already cleaned are left as they are.
 
-        Returns how many photos got it.
+        Returns how many photos changed.
         """
         post = await self._post(user_id, post_id)
-        if self.images is None or str(post.get("source") or "").startswith("web:"):
-            return 0  # the generated picture is branded when it is made
-        logo, template = await self.images.branding(user_id)
-        if not logo and not template:
-            return 0
+        if self.media is None or str(post.get("source") or "").startswith("web:"):
+            return 0  # the generated picture is made and branded in one go
+        logo, template = await self.images.branding(user_id) if self.images else (None, None)
         photos = [m for m in await self.posts.media(post_id) if m["media_type"] == "photo" and not m.get("edited_file_id")]
         replacements: dict[int, bytes] = {}
         for item in photos:
-            replacements[item["position"]] = await imaging.brand(await self.media.download(item["original_file_id"]), logo, template)
+            source = await self.media.download(item["original_file_id"])
+            unframed = await imaging.unframe(source)
+            if unframed is not None or logo or template:
+                replacements[item["position"]] = await imaging.brand(unframed or source, logo, template)
         if not replacements:
             return 0
         new_ids = await self.cards.replace_media(user_id, post_id, replacements)

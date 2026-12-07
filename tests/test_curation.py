@@ -487,3 +487,34 @@ async def test_a_card_telegram_refuses_is_set_aside_and_the_next_is_offered(desk
     assert (await desk.s.posts.get(OWNER, first))["status"] == "rejected"
     assert (await desk.s.posts.proposal(OWNER))["id"] == second
     assert await desk.s.curator.tick(OWNER) == "waiting", "the person is not paused for the news' fault"
+
+
+async def test_a_photo_in_another_channels_card_is_cut_out_even_without_a_logo(desk):
+    """The source's card (its logo, a bookmaker banner, a label) is cut off for free, before anything else."""
+    import io
+
+    from PIL import Image
+    from test_imaging_frames import card, jpeg
+
+    async def download(file_id):
+        return jpeg(card())
+
+    async def edit_message_media(media, chat_id, message_id, reply_markup=None, **kwargs):
+        message = desk.chat.messages[message_id]
+        message.photo = [SimpleNamespace(file_id=f"CUT{message_id}")]
+        return message
+
+    uploaded = []
+    replace_media = desk.s.cards.replace_media
+
+    async def recording_replace_media(user_id, post_id, replacements):
+        uploaded.extend(replacements.values())
+        return await replace_media(user_id, post_id, replacements)
+
+    desk.s.actions.media = SimpleNamespace(download=download)
+    desk.chat.edit_message_media = edit_message_media
+    desk.s.cards.replace_media = recording_replace_media
+    post_id = await _approved(desk)
+    assert [Image.open(io.BytesIO(data)).size[0] < 1000 for data in uploaded] == [True], "only the photo, not the 1080 px card"
+    assert (await desk.s.posts.media(post_id))[0]["edited_file_id"].startswith("CUT")
+    assert desk.s.editor.calls == 1, "no AI for the photo"

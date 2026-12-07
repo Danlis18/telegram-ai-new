@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from io import BytesIO
 
-from PIL import Image, ImageFile, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageFile, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 Image.MAX_IMAGE_PIXELS = 60_000_000  # decompression-bomb guard
@@ -105,6 +105,111 @@ def _brand(data: bytes, logo: bytes | None, template: bytes | None) -> bytes:
         image.alpha_composite(shadow, (min(width - target_w, x + 3), min(height - target_h, y + 4)))
         image.alpha_composite(mark, (x, y))
     return _jpeg(image)
+
+
+# ---- a photo inside another channel's branded card ----------------------------------------------------
+# Many channels publish a photo framed by their own card: a coloured background with their logo, a
+# bookmaker banner, a label. The photo itself is a clean rectangle inside it. Cutting the card off is
+# free and removes everything around the photo, which an AI edit (told to keep the crop) never does.
+
+FRAME_PROBE_SIDE = 360
+FRAME_EDGE = 28  # brightness step that counts as an edge
+FRAME_MIN_RUN = 0.55  # an edge of the inner photo runs along most of the card
+FRAME_MIN_MARGIN = 0.025  # the card shows on every side
+FRAME_AREA = (0.30, 0.92)  # the inner photo is a real part of the card, not a detail of it
+FRAME_PLAIN_SHARE = 0.40  # the card is mostly one colour; a room around a TV screen is not
+
+
+def _longest_run(line: bytes, max_gap: int) -> tuple[int, int, int]:
+    """Longest run of edge pixels (value 255) allowing small gaps: (length, start, end)."""
+    best = (0, 0, 0)
+    start = last = -1
+    for index, value in enumerate(line):
+        if value:
+            if start < 0 or index - last - 1 > max_gap:
+                start = index
+            last = index
+            if last - start + 1 > best[0]:
+                best = (last - start + 1, start, last)
+    return best
+
+
+def _edge_lines(rgb: Image.Image, *, vertical: bool) -> list[tuple[int, tuple[int, int, int]]]:
+    """For every row (or column with ``vertical``): its longest straight edge.
+
+    A step in any colour channel counts: a photo as dark as the green card around it still differs in colour.
+    """
+    image = rgb.transpose(Image.Transpose.TRANSPOSE) if vertical else rgb
+    width, height = image.size
+    red, green, blue = ImageChops.difference(image.crop((0, 2, width, height)), image.crop((0, 0, width, height - 2))).split()
+    diff = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    edges = diff.point(lambda value: 255 if value > FRAME_EDGE else 0).tobytes()
+    gap = max(2, int(0.03 * width))
+    return [(row + 1, _longest_run(edges[row * width : (row + 1) * width], gap)) for row in range(height - 2)]
+
+
+def _frame_box(image: Image.Image) -> tuple[int, int, int, int] | None:
+    """The inner photo of a branded card, in ``image`` pixels, or ``None`` for an ordinary photo."""
+    scale = FRAME_PROBE_SIDE / max(image.size)
+    small = image.convert("RGB").resize((max(8, int(image.width * scale)), max(8, int(image.height * scale))), Image.Resampling.BILINEAR)
+    width, height = small.size
+    rows, cols = _edge_lines(small, vertical=False), _edge_lines(small, vertical=True)
+
+    def strongest(lines, low, high, *, outer_first: bool):
+        """The outermost of the longest edges: a busy photo has long edges inside it too."""
+        inside = [line for line in lines if low <= line[0] <= high]
+        if not inside:
+            return None
+        longest = max(line[1][0] for line in inside)
+        strong = [line for line in inside if line[1][0] >= 0.9 * longest]
+        return min(strong) if outer_first else max(strong)
+
+    top, bottom = strongest(rows, 0, height // 2, outer_first=True), strongest(rows, height // 2, height, outer_first=False)
+    left, right = strongest(cols, 0, width // 2, outer_first=True), strongest(cols, width // 2, width, outer_first=False)
+    if not (top and bottom and left and right):
+        return None
+    y0, y1, x0, x1 = top[0], bottom[0], left[0], right[0]
+    inner_w, inner_h = x1 - x0, y1 - y0
+    margins = (y0 / height, 1 - y1 / height, x0 / width, 1 - x1 / width)
+    area = inner_w * inner_h / (width * height)
+    if min(margins) < FRAME_MIN_MARGIN or not FRAME_AREA[0] <= area <= FRAME_AREA[1]:
+        return None
+    # Four long edges that close one rectangle: each runs along its own side of it, not elsewhere.
+    for (_, (length, start, end)), low, high, side, full in (
+        (top, x0, x1, inner_w, width),
+        (bottom, x0, x1, inner_w, width),
+        (left, y0, y1, inner_h, height),
+        (right, y0, y1, inner_h, height),
+    ):
+        slack = 0.06 * full
+        if length < max(FRAME_MIN_RUN * full, 0.75 * side) or start < low - slack or end > high + slack:
+            return None
+    # The card around the photo is mostly one colour.
+    pixels = list(small.getdata())
+    counts: dict[tuple[int, int, int], int] = {}
+    for index, (red, green, blue) in enumerate(pixels):
+        x, y = index % width, index // width
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            key = (red >> 5, green >> 5, blue >> 5)
+            counts[key] = counts.get(key, 0) + 1
+    framed = sum(counts.values())
+    if not framed or max(counts.values()) / framed < FRAME_PLAIN_SHARE:
+        return None
+    # Step inside the photo past the card's border line and rounded corners.
+    inset = int(0.025 * min(inner_w, inner_h) / scale) + int(2 / scale) + 1
+    box = (int(x0 / scale) + inset, int(y0 / scale) + inset, int(x1 / scale) - inset, int(y1 / scale) - inset)
+    return box if box[2] - box[0] > 64 and box[3] - box[1] > 64 else None
+
+
+def _unframe(data: bytes) -> bytes | None:
+    image = _open(data, "source").convert("RGB")
+    box = _frame_box(image)
+    return _jpeg(image.crop(box)) if box else None
+
+
+async def unframe(data: bytes) -> bytes | None:
+    """The photo cut out of another channel's branded card, or ``None`` when it is not in one."""
+    return await asyncio.to_thread(_unframe, data)
 
 
 def _has_transparency(data: bytes) -> bool:
