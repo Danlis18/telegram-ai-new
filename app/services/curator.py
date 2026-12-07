@@ -10,7 +10,9 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
+
+from telegram.error import Forbidden
 
 from app.core.timeutil import db_now, utc_now
 from app.db.posts import AI_ERROR, CANDIDATE, DECLINED, PROPOSED, RECEIVED, REJECTED
@@ -25,6 +27,8 @@ TICK_SECONDS = 60
 AUTOPILOT_MIN_DECISIONS = 12
 AUTOPILOT_WINDOW = 10  # last first offers that decide whether the bot has learned enough
 AUTOPILOT_ACCURACY = 0.8
+RETRY_PAUSE = timedelta(minutes=10)  # Telegram did not take an offer card: try this person again later
+BLOCKED_PAUSE = timedelta(hours=6)  # the person blocked the bot
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,7 @@ class Curator:
         self.health = health
         self._locks: dict[int, asyncio.Lock] = {}
         self._wake = asyncio.Event()
+        self._quiet_until: dict[int, datetime] = {}
 
     def _lock(self, user_id: int) -> asyncio.Lock:
         return self._locks.setdefault(int(user_id), asyncio.Lock())
@@ -82,19 +87,24 @@ class Curator:
         """Offer (or, on autopilot, publish) the best news if a slot is free.
 
         Returns what happened: ``offered``, ``published``, ``waiting`` (an offer awaits an answer),
-        ``limit``, ``empty``, ``no_channel``, ``paused``, ``skipped`` or ``held`` (the autopilot's post
-        lost its media and waits for the person).
+        ``limit``, ``empty``, ``no_channel``, ``paused``, ``skipped``, ``held`` (the autopilot's post
+        lost its media and waits for the person) or ``unreachable`` (Telegram does not take the card;
+        the news stays a candidate and the person is tried again later).
         """
         async with self._lock(user_id):
             ws = await self.workspace.settings(user_id)
             if ws.paused and not force:
                 return "paused"
+            quiet_until = self._quiet_until.get(user_id)
+            if not force and quiet_until and utc_now() < quiet_until:
+                return "unreachable"
             if not await self.workspace.default_target(user_id):
                 return "no_channel"
             pending = await self.posts.proposal(user_id)
             if pending:
-                if force:
-                    await self.cards.send(user_id, pending)  # bring the waiting offer back to the bottom of the chat
+                # Bring the waiting offer back to the bottom of the chat, or deliver one whose card never arrived.
+                if (force or not await self.posts.card(pending["id"])) and not await self._deliver(user_id, pending, force=force):
+                    return "unreachable"
                 return "waiting"
             if not force and not (await self.quotas.check(user_id, ws)).allowed:
                 return "limit"
@@ -103,8 +113,7 @@ class Curator:
                 return "empty"
             if ws.autopilot:
                 return await self._autopilot(user_id, best)
-            await self._offer(user_id, best, first_offer=first_offer)
-            return "offered"
+            return await self._offer(user_id, best, first_offer=first_offer, force=force)
 
     async def best(self, user_id: int) -> Ranked | None:
         rows = await self.posts.candidates(user_id, utc_now() - timedelta(hours=FRESH_HOURS))
@@ -116,24 +125,53 @@ class Curator:
         return ranked[0] if ranked else None
 
     # ---- learning: offer, approve, decline ---------------------------------------------------------------
-    async def _offer(self, user_id: int, best: Ranked, *, first_offer: bool) -> None:
+    async def _offer(self, user_id: int, best: Ranked, *, first_offer: bool, force: bool) -> str:
         post = best.post
         ref = {**post["ref"], "rank": best.score, "reasons": list(best.reasons), "first_offer": first_offer}
         if not await self.posts.transition(user_id, post["id"], (CANDIDATE,), PROPOSED, selected_at=db_now()):
-            return
+            return "skipped"
         await self.posts.set_ref(post["id"], ref)
-        media = await self._source_media(post)
-        uploads = [(item.kind, await item.data()) for item in media]
-        file_ids = await self.cards.send(user_id, await self.posts.get(user_id, post["id"]), uploads=uploads or None)
-        if file_ids:
-            await self.posts.replace_media(
-                post["id"],
-                [
-                    {"source_message_id": item.source_message_id, "media_type": item.kind, "original_file_id": file_id}
-                    for item, file_id in zip(media, file_ids, strict=False)
-                ],
-            )
+        if not await self._deliver(user_id, await self.posts.get(user_id, post["id"]), force=force):
+            return "unreachable"
         log.info("Offered post=%s score=%s user=%s: %s", post["id"], best.score, user_id, "; ".join(best.reasons))
+        return "offered"
+
+    async def _deliver(self, user_id: int, post: dict, *, force: bool) -> bool:
+        """Send the offer card. If Telegram does not take it, the news goes back to the candidates:
+        an offer nobody can see must not stop the next ones."""
+        try:
+            if await self.posts.media(post["id"]) or await self.posts.card(post["id"]):
+                await self.cards.send(user_id, post)  # the media is already in Telegram
+            else:
+                media = await self._source_media(post)
+                uploads = await self._uploads(post, media)
+                file_ids = await self.cards.send(user_id, post, uploads=uploads or None)
+                if file_ids:
+                    await self.posts.replace_media(
+                        post["id"],
+                        [
+                            {"source_message_id": item.source_message_id, "media_type": item.kind, "original_file_id": file_id}
+                            for item, file_id in zip(media, file_ids, strict=False)
+                        ],
+                    )
+        except Exception as exc:
+            blocked = isinstance(exc, Forbidden)
+            self._quiet_until[user_id] = utc_now() + (BLOCKED_PAUSE if blocked else RETRY_PAUSE)
+            await self.posts.transition(user_id, post["id"], (PROPOSED,), CANDIDATE, selected_at=None)
+            log.warning("Offer post=%s did not reach user=%s, it is a candidate again: %s", post["id"], user_id, exc)
+            if force:
+                raise ActionError("Не вдалося надіслати пропозицію в чат. Спробуй ще раз за хвилину") from exc
+            return False
+        self._quiet_until.pop(user_id, None)
+        return True
+
+    async def _uploads(self, post: dict, media: list) -> list[tuple[str, bytes]]:
+        try:
+            return [(item.kind, await item.data()) for item in media]
+        except Exception:
+            log.warning("Media of post=%s cannot be downloaded, offering the text", post["id"], exc_info=True)
+            media.clear()
+            return []
 
     async def _proposal(self, user_id: int, post_id: int) -> dict:
         post = await self.posts.get(user_id, post_id)

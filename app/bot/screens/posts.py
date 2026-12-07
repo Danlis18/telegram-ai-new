@@ -54,6 +54,7 @@ class PostScreens(Screens):
             "mo": self.more,
             "pub": self.publish_ask,
             "pubok": self.publish,
+            "pvx": self.close_preview,
             "qn": self.enqueue,
             "sch": self.schedule_menu,
             "sp": self.schedule_in,
@@ -162,7 +163,15 @@ class PostScreens(Screens):
         target = await self.s.workspace.resolve_target(turn.uid, source=post.get("source"), target_id=post.get("target_id"))
         if not target:
             raise ActionError("Спершу додай канал для публікації: Меню → Канали")
-        await self.s.cards.show_markup(turn.uid, post["id"], kb.confirm_publish(post["id"], target.get("title") or target["channel_ref"]))
+        # The person sees the very post that goes out: media with the logo, text, the channel signature.
+        await self.s.cards.preview(turn.uid, post, target, kb.confirm_publish(post["id"], target.get("title") or target["channel_ref"]))
+        await turn.toast("Ось так пост виглядатиме в каналі")
+
+    async def close_preview(self, turn: Turn) -> None:
+        post = await self._post(turn)
+        await self.s.cards.close_preview(post["id"])
+        await turn.dismiss()
+        await turn.toast("Не публікую")
 
     async def publish(self, turn: Turn) -> None:
         post = await self._post(turn)
@@ -170,6 +179,7 @@ class PostScreens(Screens):
             await self.s.cards.refresh(turn.uid, post["id"])
             raise ActionError("Цей пост уже опубліковано або він саме публікується")
         await turn.toast("Публікую…")
+        await self.s.cards.close_preview(post["id"])
         outcome = await self.s.actions.publish(turn.uid, post["id"])
         # Success is visible on the card, and a final failure is explained in a message of its own.
         if outcome.retry_at:
