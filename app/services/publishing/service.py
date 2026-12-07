@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.core.timeutil import from_db, to_db, utc_now
 from app.db import PostsRepo, WorkspaceRepo
 from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
+from app.services.emoji import PremiumEmoji
 from app.services.policy import current_period
 from app.services.publishing.formatter import render_post
 from app.services.publishing.senders import (
@@ -69,13 +70,20 @@ def explain(exc: BaseException) -> tuple[str, bool]:
 
 class PublishingService:
     def __init__(
-        self, settings: Settings, posts: PostsRepo, workspace: WorkspaceRepo, bot_sender: BotSender, premium: PremiumSender
+        self,
+        settings: Settings,
+        posts: PostsRepo,
+        workspace: WorkspaceRepo,
+        bot_sender: BotSender,
+        premium: PremiumSender,
+        premium_emoji: PremiumEmoji | None = None,
     ) -> None:
         self.settings = settings
         self.posts = posts
         self.workspace = workspace
         self.bot_sender = bot_sender
         self.premium = premium
+        self.premium_emoji = premium_emoji
         self.schedule_changed = asyncio.Event()
         self._listeners: list[Listener] = []
 
@@ -110,7 +118,7 @@ class PublishingService:
 
         ref = str(target["channel_ref"])
         title = target.get("title") or ref
-        text = render_post(row.get("rewritten_text"), target.get("signature_html"))
+        text = render_post(await self._premium(row.get("rewritten_text")), target.get("signature_html"))
         media = [
             OutgoingMedia(item["media_type"], item.get("edited_file_id") or item["original_file_id"])
             for item in await self.posts.media(post_id)
@@ -141,6 +149,13 @@ class PublishingService:
             await self._emit(user_id, row, outcome)
         return outcome
 
+    async def _premium(self, body: str | None) -> str:
+        """Every ordinary emoji of the post made Premium, also in hand-written and older posts.
+
+        The channel signature is left exactly as its owner wrote it.
+        """
+        return await self.premium_emoji.apply(body or "") if self.premium_emoji else body or ""
+
     async def _send(self, ref: str, text: str, media: list[OutgoingMedia]) -> tuple[str, list[int]]:
         if self.premium.configured:
             # An offline account raises NotSent and is retried: silently switching to the bot
@@ -157,7 +172,7 @@ class PublishingService:
         target = await self.workspace.default_target(user_id)
         if not target:
             return PublishOutcome(False, 0, error="Не налаштовано канал публікації")
-        text = render_post(html_text, target.get("signature_html"))
+        text = render_post(await self._premium(html_text), target.get("signature_html"))
         via, _ = await self._send(str(target["channel_ref"]), text, [])
         return PublishOutcome(True, 0, via=via, target=target.get("title") or target["channel_ref"])
 

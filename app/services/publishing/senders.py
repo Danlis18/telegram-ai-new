@@ -31,6 +31,7 @@ NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 BOT_CAPTION_LIMIT = 1024
 PREMIUM_CAPTION_LIMIT = 4096
 RECONNECT_SECONDS = 60
+EMOJI_PACKS = 12  # custom emoji packs of the Premium account that are read
 # httpx failures that happen before a request leaves the machine.
 _NEVER_LEFT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
@@ -86,6 +87,17 @@ def retry_delay(exc: BaseException) -> int | None:
     if isinstance(exc, NetworkError) and not isinstance(exc, BadRequest) and isinstance(exc.__cause__, _NEVER_LEFT):
         return 60
     return None
+
+
+def _custom_emoji(documents) -> list[tuple[int, str, object]]:
+    from telethon.tl import types
+
+    return [
+        (int(doc.id), attr.alt, attr.stickerset)
+        for doc in documents or []
+        for attr in getattr(doc, "attributes", None) or []
+        if isinstance(attr, types.DocumentAttributeCustomEmoji)
+    ]
 
 
 def _write_session(path: Path, data: bytes) -> None:
@@ -214,6 +226,47 @@ class PremiumSender:
     async def stop(self) -> None:
         if self.client is not None:
             await self.client.disconnect()
+
+    # ---- Premium (custom) emoji ----------------------------------------------------------------------
+    async def _client(self):
+        if not await self.ensure_online() or self.client is None:
+            raise NotSent(f"Premium-акаунт офлайн: {self.error or 'невідома причина'}")
+        if not self.client.is_connected():
+            await self.client.connect()
+        return self.client
+
+    async def emoji_packs(self) -> list[list[tuple[str, int]]]:
+        """The custom emoji packs added on the Premium account: per pack, ``(emoji, custom emoji id)``."""
+        from telethon.tl import functions, types
+
+        client = await self._client()
+        found = await client(functions.messages.GetEmojiStickersRequest(hash=0))
+        packs = []
+        for pack in list(getattr(found, "sets", None) or [])[:EMOJI_PACKS]:
+            packs.append(await self.emoji_pack(types.InputStickerSetID(id=pack.id, access_hash=pack.access_hash)))
+        return packs
+
+    async def emoji_pack(self, pack) -> list[tuple[str, int]]:
+        from telethon.tl import functions
+
+        client = await self._client()
+        result = await client(functions.messages.GetStickerSetRequest(stickerset=pack, hash=0))
+        return [(alt, doc_id) for doc_id, alt, _ in _custom_emoji(getattr(result, "documents", None))]
+
+    async def search_emoji(self, emoticon: str) -> list[int]:
+        """Custom emoji Telegram suggests for an ordinary one, best first."""
+        from telethon.tl import functions
+
+        client = await self._client()
+        result = await client(functions.messages.SearchCustomEmojiRequest(emoticon=emoticon, hash=0))
+        return [int(item) for item in getattr(result, "document_id", None) or []]
+
+    async def emoji_documents(self, ids: list[int]) -> list[tuple[int, str, object]]:
+        """``(custom emoji id, its emoji, its pack)`` for each id."""
+        from telethon.tl import functions
+
+        client = await self._client()
+        return _custom_emoji(await client(functions.messages.GetCustomEmojiDocumentsRequest(document_id=list(ids))))
 
     async def _entity(self, channel_ref: str):
         cached = self._entities.get(channel_ref)

@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.core.text import custom_emoji_ids, plain, restrict_custom_emoji, safe_html
 from app.db import FeedbackRepo, WorkspaceRepo
 from app.services.ai.client import OpenAIRouter
+from app.services.emoji import PremiumEmoji
 from app.services.policy import sanitize_source, strip_timezone_labels
 
 log = logging.getLogger(__name__)
@@ -44,7 +45,9 @@ INSTRUCTIONS = """Ти редактор україномовного Telegram-к
 Рекламне, сумнівне або нецікаве — publish=false.
 Будь-який матеріал, де Росія чи російські організації, клуби, спортсмени або турніри є суттєвою частиною новини, — publish=false без винятків.
 
-PREMIUM EMOJI: теги <tg-emoji emoji-id="…">🔥</tg-emoji> — це один emoji. Використовуй лише emoji-id, які є в джерелі або прикладах редактора; ніколи не вигадуй id.
+PREMIUM EMOJI: у каналі кожен emoji — Premium. Звичайні Unicode emoji система сама замінює на Premium, тож став їх як завжди.
+Якщо в запиті є список PREMIUM EMOJI КАНАЛУ — обирай emoji з нього. Emoji в пості обов’язковий щонайменше в хуку.
+Теги <tg-emoji emoji-id="…">🔥</tg-emoji> — це один emoji. Використовуй лише emoji-id, які є в джерелі або прикладах редактора; ніколи не вигадуй id.
 Premium emoji з джерела має перевагу для хука. Не екрануй і не ламай такі теги.
 
 ОЦІНКА score (0–100): наскільки новина цінна й актуальна для аудиторії каналу.
@@ -91,11 +94,19 @@ def headline_overlap(text: str) -> float:
 
 
 class AIEditor:
-    def __init__(self, settings: Settings, router: OpenAIRouter, workspace: WorkspaceRepo, feedback: FeedbackRepo) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        router: OpenAIRouter,
+        workspace: WorkspaceRepo,
+        feedback: FeedbackRepo,
+        premium_emoji: PremiumEmoji | None = None,
+    ) -> None:
         self.settings = settings
         self.router = router
         self.workspace = workspace
         self.feedback = feedback
+        self.premium_emoji = premium_emoji
 
     async def _context(self, user_id: int, *, with_preferences: bool) -> tuple[str, set[str]]:
         ws = await self.workspace.settings(user_id)
@@ -140,7 +151,7 @@ class AIEditor:
                     model=self.settings.openai_model, instructions=INSTRUCTIONS, input=body, text=_FORMAT, **extra
                 )
 
-            return await self.router.with_optional(create, "text", prompt_cache_key="autoposting-editor-v2", **self.router.reasoning())
+            return await self.router.with_optional(create, "text", prompt_cache_key="autoposting-editor-v3", **self.router.reasoning())
 
         response = await self.router.call(user_id, run)
         data = json.loads(response.output_text or "{}")
@@ -157,6 +168,8 @@ class AIEditor:
         allowed |= custom_emoji_ids(clean)
         now = datetime.now(self.settings.tz)
         offset = now.strftime("%z")
+        if self.premium_emoji and (offer := await self.premium_emoji.offer()):
+            context += ("\n\n" if context else "") + "PREMIUM EMOJI КАНАЛУ (обирай emoji з них): " + " ".join(offer)
         body = (
             (context + "\n\n" if context else "") + f"[СЛУЖБОВИЙ КОНТЕКСТ — НЕ ПУБЛІКУВАТИ] Час каналу ({self.settings.tz.key}): "
             f"{now:%Y-%m-%d %H:%M} (UTC{offset[:3]}:{offset[3:]}).\n\n"
@@ -175,8 +188,8 @@ class AIEditor:
             await self.feedback.bump(user_id, "text_errors")
             raise
         await self.feedback.bump(user_id, "text_generations")
-        text = restrict_custom_emoji(sanitize_source(result.text), allowed)
-        result.text = normalize_post_html(strip_timezone_labels(text))
+        text = normalize_post_html(strip_timezone_labels(restrict_custom_emoji(sanitize_source(result.text), allowed)))
+        result.text = await self.premium_emoji.apply(text) if self.premium_emoji else text
         return result
 
     async def translate(self, user_id: int, text: str) -> str:
