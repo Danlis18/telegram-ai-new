@@ -20,8 +20,8 @@ from app.core.config import Settings
 from app.core.timeutil import from_db, to_db, utc_now
 from app.db import PostsRepo, WorkspaceRepo
 from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
-from app.services.emoji import PremiumEmoji
 from app.services.policy import current_period
+from app.services.premium_emoji import PremiumEmoji
 from app.services.publishing.formatter import render_post
 from app.services.publishing.senders import (
     BotSender,

@@ -36,6 +36,7 @@ from app.services.curator import Curator
 from app.services.overview import OverviewService
 from app.services.pipeline import Candidate, MediaItem, Pipeline
 from app.services.policy import QuotaPolicy
+from app.services.premium_emoji import BLOCKED_KEY, PACKS_KEY, USED_KEY, PremiumEmoji
 from app.services.publishing.service import PublishingService
 
 OWNER = 1001
@@ -230,6 +231,29 @@ class FakeEditor:
         return self.result
 
 
+class EmojiTelegram:
+    """Telegram's side of Premium emoji packs, for the packs screen."""
+
+    configured = online = True
+
+    def __init__(self):
+        self.packs = {
+            "sport_icons": SimpleNamespace(id=9, short_name="sport_icons", title="Sport icons", emoji=[("⚽", 91), ("🏆", 92)]),
+            "johnbit": SimpleNamespace(id=4, short_name="johnbit", title="johnbit", emoji=[("🔥", 41)]),
+        }
+
+    async def emoji_pack(self, ref):
+        if ref not in self.packs:
+            raise ValueError("STICKERSET_INVALID")
+        return self.packs[ref]
+
+    async def search_emoji(self, emoticon):
+        return []
+
+    async def emoji_documents(self, ids):
+        return []
+
+
 def build(repos, *, brand="Auto Posting", shared_key=None):
     workspace, posts, feedback = repos
     settings = Settings(_env_file=None, telegram_bot_token="123456:TEST-token", admin_user_id=OWNER, brand_name=brand,
@@ -270,6 +294,7 @@ def build(repos, *, brand="Auto Posting", shared_key=None):
         actions=actions, quotas=quotas, reader=reader, channel_access=SimpleNamespace(verify=verify), pipeline=pipeline,
         curator=curator, editor=editor, web=web,
         premium=SimpleNamespace(online=False, configured=True), sources_changed=lambda: None, bot_username="",
+        premium_emoji=PremiumEmoji(EmojiTelegram(), workspace),
         overview=OverviewService(workspace, posts, ai, reader), sender=sender,
     )  # fmt: skip
     return services
@@ -304,6 +329,9 @@ async def world(repos):
     for index in range(3):  # raw news waiting to be offered
         await s.pipeline.collect(Candidate(f"raw{index}", 200 + index, f"{NASTY} сира новина {index} про турнір і фінал " * 4, []), OWNER)
     await s.workspace.set_setting(OWNER, "require_media", True)
+    await s.workspace.set_global(PACKS_KEY, '["sport_icons"]')
+    await s.workspace.set_global(BLOCKED_KEY, '["memes"]')
+    await s.workspace.set_global(USED_KEY, '{"8": {"short": "memes_two", "title": "' + NASTY.replace('"', "") + '", "count": 3}}')
     app = BotApplication(s)
     yield SimpleNamespace(s=s, app=app, me=Person(app, s.bot), chat=s.bot, ids=ids, main=main, second=second, template=template)
     await s.ai.close()
@@ -351,6 +379,9 @@ async def test_every_reachable_button_works(world, monkeypatch):
         "cpa",
         "cpn",
         "cprr",
+        "peb",
+        "pex",
+        "peu",
     }
     ready, scheduled, failed = world.ids["ready"], world.ids["scheduled"], world.ids["failed"]
     await world.s.posts.replace_media(ready, [{"media_type": "photo", "original_file_id": "F", "edited_file_id": "E"}])
@@ -843,3 +874,37 @@ async def test_signature_without_premium_emoji_has_no_premium_note(world):
     await world.me.command(world.app.cmd_channels)
     await world.me.press(f"cht:{world.main}")
     assert "Преміум-емодзі" not in world.chat.last.text
+
+
+async def test_owner_manages_premium_emoji_packs(world):
+    """The owner sees where post emoji come from, blocks a bad pack in one tap and adds a good one by link."""
+    me, chat, catalog = world.me, world.chat, world.s.premium_emoji
+    await me.press("ai", chat._add("<b>source</b>", kb.markup([[kb.button("x", "ai")]])))
+    assert "pe" in chat.buttons()
+    await me.press("pe")
+    screen = chat.last.text
+    assert "Рекламні набори (ставки, казино, бонуси) не беру ніколи" in screen
+    assert 'href="https://t.me/addemoji/sport_icons"' in screen and "memes" in screen
+    assert "peb:8" in chat.buttons()
+
+    await me.press("peb:8")
+    assert "memes_two" in await catalog.blocked_packs()
+    assert "peb:8" not in chat.buttons(), "a blocked pack leaves the list of recent ones"
+
+    await me.press("pea")
+    await me.write("https://t.me/addemoji/johnbit")
+    assert "рекламний набір" in chat.last.text
+    await me.write("not a link")
+    assert "t.me/addemoji" in chat.last.text
+    await me.write("t.me/addemoji/sport_icons")  # the question still waits after a wrong answer
+    assert any("Додано «Sport icons»: 2 emoji" in (m.text or "") for m in chat.messages.values())
+    assert await catalog.owner_packs() == ["sport_icons"]
+
+
+async def test_only_the_owner_changes_premium_emoji_packs(world):
+    guest = Person(world.app, world.chat, user_id=5)
+    await guest.press("ai", world.chat._add("<b>source</b>", kb.markup([[kb.button("x", "ai")]])))
+    assert "pe" not in world.chat.buttons()
+    alert = await guest.press("peb:8", world.chat._add("<b>source</b>", kb.markup([[kb.button("x", "peb:8")]])))
+    assert alert == "Набори emoji змінює лише власник бота"
+    assert await world.s.premium_emoji.blocked_packs() == ["memes"]

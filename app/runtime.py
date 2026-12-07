@@ -30,10 +30,11 @@ from app.services.ai.images import AIImages
 from app.services.channel_access import ChannelAccess
 from app.services.collection_report import CollectionReport
 from app.services.curator import Curator
-from app.services.emoji import EmojiService, PremiumEmoji
+from app.services.emoji import EmojiService
 from app.services.overview import OverviewService
 from app.services.pipeline import Pipeline
 from app.services.policy import QuotaPolicy
+from app.services.premium_emoji import PremiumEmoji
 from app.services.publishing.senders import BotSender, PremiumSender
 from app.services.publishing.service import PublishingService, PublishScheduler
 from app.services.sources.fixtures import DailyFixtures
@@ -64,6 +65,7 @@ class Services:
     emoji: EmojiService
     quotas: QuotaPolicy
     premium: PremiumSender
+    premium_emoji: PremiumEmoji
     publishing: PublishingService
     scheduler: PublishScheduler
     cards: CardService
@@ -109,7 +111,7 @@ async def build_services(settings: Settings) -> Services:
     media = TelegramMedia(bot)
     ai = OpenAIRouter(settings, workspace, feedback, secrets)
     premium = PremiumSender(settings, health, media)
-    premium_emoji = PremiumEmoji(premium)
+    premium_emoji = PremiumEmoji(premium, workspace)
     editor = AIEditor(settings, ai, workspace, feedback, premium_emoji)
     images = AIImages(settings, ai, workspace, feedback)
     emoji = EmojiService(feedback)
@@ -143,6 +145,7 @@ async def build_services(settings: Settings) -> Services:
         emoji=emoji,
         quotas=quotas,
         premium=premium,
+        premium_emoji=premium_emoji,
         publishing=publishing,
         scheduler=PublishScheduler(publishing, posts),
         cards=cards,

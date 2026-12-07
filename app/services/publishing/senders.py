@@ -31,7 +31,12 @@ NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 BOT_CAPTION_LIMIT = 1024
 PREMIUM_CAPTION_LIMIT = 4096
 RECONNECT_SECONDS = 60
-EMOJI_PACKS = 12  # custom emoji packs of the Premium account that are read
+# Telegram's own custom emoji sets: forum topic icons and emoji statuses, one consistent style.
+OFFICIAL_EMOJI = (
+    "InputStickerSetEmojiDefaultTopicIcons",
+    "InputStickerSetEmojiDefaultStatuses",
+    "InputStickerSetEmojiChannelDefaultStatuses",
+)
 # httpx failures that happen before a request leaves the machine.
 _NEVER_LEFT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
@@ -40,6 +45,14 @@ _NEVER_LEFT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 class OutgoingMedia:
     kind: str  # photo | video
     file_id: str
+
+
+@dataclass
+class EmojiPack:
+    id: int
+    short_name: str
+    title: str
+    emoji: list[tuple[str, int]]  # (its ordinary emoji, custom emoji id)
 
 
 class WriteForbidden(RuntimeError):
@@ -235,23 +248,17 @@ class PremiumSender:
             await self.client.connect()
         return self.client
 
-    async def emoji_packs(self) -> list[list[tuple[str, int]]]:
-        """The custom emoji packs added on the Premium account: per pack, ``(emoji, custom emoji id)``."""
+    async def emoji_pack(self, pack) -> EmojiPack:
+        """A custom emoji pack: ``pack`` is a short name, a Telethon ``InputStickerSet…`` or one of ``OFFICIAL_EMOJI``."""
         from telethon.tl import functions, types
 
-        client = await self._client()
-        found = await client(functions.messages.GetEmojiStickersRequest(hash=0))
-        packs = []
-        for pack in list(getattr(found, "sets", None) or [])[:EMOJI_PACKS]:
-            packs.append(await self.emoji_pack(types.InputStickerSetID(id=pack.id, access_hash=pack.access_hash)))
-        return packs
-
-    async def emoji_pack(self, pack) -> list[tuple[str, int]]:
-        from telethon.tl import functions
-
+        if isinstance(pack, str):
+            pack = getattr(types, pack)() if pack in OFFICIAL_EMOJI else types.InputStickerSetShortName(short_name=pack)
         client = await self._client()
         result = await client(functions.messages.GetStickerSetRequest(stickerset=pack, hash=0))
-        return [(alt, doc_id) for doc_id, alt, _ in _custom_emoji(getattr(result, "documents", None))]
+        info = result.set
+        emoji = [(alt, doc_id) for doc_id, alt, _ in _custom_emoji(getattr(result, "documents", None))]
+        return EmojiPack(int(info.id), info.short_name or "", info.title or "", emoji)
 
     async def search_emoji(self, emoticon: str) -> list[int]:
         """Custom emoji Telegram suggests for an ordinary one, best first."""
