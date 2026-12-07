@@ -160,6 +160,57 @@ def count_custom_emoji(text: str | None) -> int:
     return len(CUSTOM_EMOJI_RE.findall(text or ""))
 
 
+# ---- ordinary emoji that can become Premium ---------------------------------------------------------
+# Emoji shown as pictures by default; the second class only with VS16 (U+FE0F), because without it
+# they are ordinary text symbols (©, ™, arrows, ☺).
+_EMOJI_STRONG = "⌚⌛⏩-⏬⏰⏳◽◾☔☕♈-♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓-❕❗➕-➗➰➿⬛⬜⭐⭕\U0001f000-\U0001faff"
+_EMOJI_WITH_VS16 = "©®‼⁉™ℹ↔-↙↩↪⌨⏏⏭-⏯⏱⏲⏸-⏺Ⓜ▪▫▶◀◻◼☀-➿⤴⤵⬅-⬇〰〽㊗㊙"
+_EMOJI_ONE = f"(?:[{_EMOJI_STRONG}][️\U0001f3fb-\U0001f3ff]*|[{_EMOJI_WITH_VS16}]️[\U0001f3fb-\U0001f3ff]?)"
+EMOJI_RE = re.compile(f"[\U0001f1e6-\U0001f1ff]{{2}}|[0-9#*]️?⃣|{_EMOJI_ONE}(?:‍{_EMOJI_ONE})*")
+# Places where an emoji must stay as it is: a Premium emoji already, or inside a tag or an entity.
+_EMOJI_PROTECTED_RE = re.compile(r"<tg-emoji\b[^>]*>.*?</tg-emoji>|<[^>]*>|&[#\w]+;", re.IGNORECASE | re.DOTALL)
+
+
+def emoji_key(value: str) -> str:
+    """One emoji written with or without VS16 is the same emoji."""
+    return (value or "").replace("️", "")
+
+
+def _outside_premium(html_text: str, convert) -> str:
+    out: list[str] = []
+    last = 0
+    for match in _EMOJI_PROTECTED_RE.finditer(html_text):
+        out += [convert(html_text[last : match.start()]), match.group(0)]
+        last = match.end()
+    out.append(convert(html_text[last:]))
+    return "".join(out)
+
+
+def ordinary_emoji(html_text: str | None) -> list[str]:
+    """Keys of the emoji of a post that are not Premium yet, in order."""
+    found: list[str] = []
+
+    def collect(segment: str) -> str:
+        found.extend(emoji_key(m.group(0)) for m in EMOJI_RE.finditer(segment))
+        return segment
+
+    _outside_premium(html_text or "", collect)
+    return found
+
+
+def premiumize(html_text: str | None, ids: dict[str, int | str]) -> str:
+    """Turn every ordinary emoji with a known Premium twin (``emoji_key`` -> custom emoji id) into it."""
+
+    def convert(segment: str) -> str:
+        def one(match: re.Match) -> str:
+            emoji_id = ids.get(emoji_key(match.group(0)))
+            return f'<tg-emoji emoji-id="{int(emoji_id)}">{match.group(0)}</tg-emoji>' if emoji_id else match.group(0)
+
+        return EMOJI_RE.sub(one, segment)
+
+    return _outside_premium(html_text or "", convert)
+
+
 def restrict_custom_emoji(text: str, allowed_ids: set[str]) -> str:
     """Keep known custom emoji ids, downgrade invented ids to their fallback emoji."""
 

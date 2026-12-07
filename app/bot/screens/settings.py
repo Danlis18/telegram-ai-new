@@ -207,7 +207,7 @@ class SettingsScreens(Screens):
 
         text = (
             f"{ui.title('✍️ Тексти й тематика')}\n\n<b>Про що канал</b>\n{value(ws.channel_topic)}\n\n"
-            f"<b>Як писати</b>\n{value(ws.text_prompt)}\n\n<b>Emoji</b>\n{value(ws.emoji_prompt)}"
+            f"<b>Як писати</b>\n{value(ws.text_prompt)}\n\n<b>Emoji</b>\n{value(ws.emoji_prompt)}\n\n{self._premium_emoji_note()}"
         )
         rows = [
             [kb.button("✏️ Про що канал", "pmt:topic")],
@@ -215,6 +215,16 @@ class SettingsScreens(Screens):
             kb.back("set"),
         ]
         await turn.show(text, rows)
+
+    def _premium_emoji_note(self) -> str:
+        premium = self.s.premium
+        if not premium.configured:
+            return "<b>✨ Premium emoji:</b> підключи Premium-акаунт, і кожен emoji в пості стане Premium."
+        account = f"@{ui.esc(getattr(premium, 'username', '') or '')}" if premium.online else "Premium-акаунт"
+        return (
+            f"<b>✨ Premium emoji:</b> кожен emoji в пості стає Premium через {account}. "
+            "Перевага — наборам emoji, доданим на цей акаунт, тож свій стиль задаєш ними."
+        )
 
     def _prompt(self, turn: Turn) -> tuple[str, str, str, str, str]:
         kind = turn.arg()
