@@ -753,7 +753,7 @@ async def test_published_post_cannot_be_published_again_from_an_old_card(world):
 
 async def test_foreign_post_is_not_available(world):
     other = Person(world.app, world.chat, user_id=5)
-    for action in ("p", "pub", "pubok", "ed", "or", "mo", "sch", "rjc", "tg"):
+    for action in ("p", "pub", "pubok", "pvx", "ed", "or", "mo", "sch", "rjc", "tg"):
         assert await other.press(f"{action}:{world.ids['ready']}", world.chat._add("x", None)) == "Пост не знайдено", action
 
 

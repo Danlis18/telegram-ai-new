@@ -318,3 +318,126 @@ async def test_asking_for_an_offer_says_when_telegram_does_not_take_it(desk):
     with pytest.raises(ActionError, match="Не вдалося надіслати пропозицію"):
         await desk.s.curator.tick(OWNER, force=True)
     assert (await desk.s.posts.get(OWNER, post_id))["status"] == "candidate"
+
+
+# ---- the source's own ending is not part of the news ---------------------------------------------------
+
+
+def test_the_source_channel_signature_is_removed():
+    from app.services.policy import strip_source_footer
+
+    news = "Еліні Світоліній приписують роман.\n\nСамі вони цього не підтверджували."
+    assert strip_source_footer(news + "\n\n🥇 <b>SPECTATOR SPORTS</b>", "spectator_sports") == news
+    assert strip_source_footer(news + "\n⚡️ Підписуйся: @football_ua\n👉 t.me/football_ua", "other") == news
+    assert strip_source_footer(news + "\nФутбол 24", "f24", {"футбол24"}) == news, "an ending this channel repeats"
+    assert strip_source_footer(news, "spectator_sports") == news, "the news itself stays"
+    assert strip_source_footer("🥇 SPECTATOR SPORTS", "spectator_sports") == "🥇 SPECTATOR SPORTS", "never an empty news"
+    long_line = "Наприкінці Шахтар оголосив, що матч із Динамо пройде у Львові, а квитки з’являться в продажу вже завтра зранку."
+    assert strip_source_footer(news + "\n" + long_line, "shakhtar") == news + "\n" + long_line
+
+
+async def test_collected_news_is_stored_without_the_source_ending(desk):
+    post_id = await desk.collect("spectator_sports", 10, "Новина: " + LONG + "\n\n🥇 SPECTATOR SPORTS")
+    stored = (await desk.s.posts.get(OWNER, post_id))["original_text"]
+    assert "SPECTATOR" not in stored and stored.startswith("Новина:")
+    photo = [MediaItem("photo", 10, lambda: b"jpg")]
+    again = await desk.s.pipeline.collect(Candidate("spectator_sports", 10, "Новина: " + LONG + "\n\n🥇 SPECTATOR SPORTS", photo), OWNER)
+    assert again.status == "seen", "the same message is recognised as it arrived"
+
+
+async def test_a_channel_repeating_a_story_is_not_another_source(desk):
+    post_id = await desk.collect("chan", 10, "Новина: " + LONG)
+    await desk.collect("chan", 20, "Ще раз: " + LONG)
+    assert (await desk.s.posts.get(OWNER, post_id))["mentions"] == 1
+    await desk.collect("other", 30, "Інший канал: " + LONG)
+    await desk.collect("third", 40, "Третій канал: " + LONG)
+    assert (await desk.s.posts.get(OWNER, post_id))["mentions"] == 3, "each other channel counts, also after a copy"
+
+
+async def test_an_offer_collected_before_the_cleaning_shows_no_signature(desk):
+    post_id = await desk.s.posts.create(
+        OWNER, source="spectator_sports", source_message_id=1, original_text="Новина: " + LONG + "\n🥇 SPECTATOR SPORTS", status="candidate"
+    )
+    await desk.s.curator.tick(OWNER, force=True)
+    assert (await desk.s.posts.proposal(OWNER))["id"] == post_id
+    assert "SPECTATOR SPORTS" not in desk.chat.last.text
+
+
+# ---- the logo goes on by itself, the post is seen before it goes out -------------------------------------------
+
+
+@pytest.fixture
+def branded(desk):
+    """A workspace with a logo; Telegram edits the card photo in place."""
+    from test_bot_screens import png
+
+    async def branding(user_id):
+        return png((40, 20), transparent=False), None
+
+    async def download(file_id):
+        return png((400, 300), transparent=False)
+
+    async def edit_message_media(media, chat_id, message_id, reply_markup=None, **kwargs):
+        message = desk.chat.messages[message_id]
+        message.photo = [SimpleNamespace(file_id=f"LOGO{message_id}")]
+        return message
+
+    desk.s.actions.images = SimpleNamespace(branding=branding)
+    desk.s.actions.media = SimpleNamespace(download=download)
+    desk.chat.edit_message_media = edit_message_media
+    return desk
+
+
+async def _approved(desk) -> int:
+    await desk.collect("chan", 10, "Новина: " + LONG)
+    await desk.s.curator.tick(OWNER, force=True)
+    post_id = (await desk.s.posts.proposal(OWNER))["id"]
+    await desk.me.press(f"cpa:{post_id}")
+    return post_id
+
+
+async def test_an_approved_post_gets_the_logo_without_any_ai(branded):
+    post_id = await _approved(branded)
+    media = await branded.s.posts.media(post_id)
+    assert [m["edited_file_id"] for m in media] == [f"LOGO{(await branded.s.posts.card(post_id))['message_id']}"]
+    assert branded.s.editor.calls == 1, "only the text rewrite was paid for"
+
+
+async def test_a_post_whose_logo_failed_is_not_published_by_itself(branded):
+    await branded.s.workspace.set_setting(OWNER, "publish_mode", "auto")
+
+    async def broken(file_id):
+        raise RuntimeError("Telegram is down")
+
+    branded.s.actions.media = SimpleNamespace(download=broken)
+    post_id = await _approved(branded)
+    assert branded.s.sender.sent == [] and (await branded.s.posts.get(OWNER, post_id))["status"] == "ready"
+
+
+async def test_publishing_shows_the_post_as_the_channel_will_see_it(branded):
+    target = (await branded.s.workspace.list_targets(OWNER))[0]
+    await branded.s.workspace.update_target(OWNER, target["id"], signature_html="<b>Мій канал</b>")
+    post_id = await _approved(branded)
+    card = await branded.s.posts.card(post_id)
+
+    photos_sent = []
+    send_photo = branded.chat.send_photo
+
+    async def recording_send_photo(chat_id, photo, **kwargs):
+        photos_sent.append(photo)
+        return await send_photo(chat_id, photo, **kwargs)
+
+    branded.chat.send_photo = recording_send_photo
+    await branded.me.press(f"pub:{post_id}")
+    preview = branded.chat.last
+    assert preview.message_id != card["message_id"] and photos_sent == [f"LOGO{card['message_id']}"], "the photo with the logo"
+    assert "Мій канал" in preview.caption and "Пропозиція" not in preview.caption and "оцінка AI" not in preview.caption
+    assert set(branded.chat.buttons(preview)) == {f"pubok:{post_id}", f"pvx:{post_id}"} and branded.s.sender.sent == []
+
+    await branded.me.press(f"pvx:{post_id}", preview)
+    assert preview.message_id not in branded.chat.messages and card["message_id"] in branded.chat.messages
+
+    await branded.me.press(f"pub:{post_id}")
+    preview = branded.chat.last
+    await branded.me.press(f"pubok:{post_id}", preview)
+    assert branded.s.sender.sent and preview.message_id not in branded.chat.messages

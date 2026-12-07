@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from app.core.text import plain
 from app.core.timeutil import from_db, utc_now
 from app.db import PostsRepo
 from app.db.workspace import PERIODS, WorkspaceSettings
@@ -80,6 +81,80 @@ def sanitize_source(text: str) -> str:
     cleaned = _BOOKMAKER_RE.sub("", text or "")
     cleaned = re.sub(r"(?i)\S*betking\S*", "", cleaned)
     return "\n".join(line.rstrip() for line in cleaned.splitlines()).strip()
+
+
+# The ending a channel puts under every post: its name, a link, «підпишись». Not part of the news.
+_FOOTER_LINK_RE = re.compile(r"(?i)(@[a-z0-9_]{4,}|https?://|www\.|t\.me/|telegram\.me/)")
+_FOOTER_CTA_RE = re.compile(
+    r"(?iu)(підпис|подпис|subscribe|приєдну|присоедин|наш\s+(?:канал|чат|сайт|інстаграм|инстаграм)|читайте\s+нас|"
+    r"більше\s+новин|больше\s+новостей|джерело\s*:|источник\s*:|source\s*:|follow\s+us)"
+)
+_HTML_TAG_RE = re.compile(r"<(/?)([a-z-]+)[^>]*>", re.IGNORECASE)
+FOOTER_LINE_LIMIT = 90  # a longer line is news, not a signature
+FOOTER_MAX_LINES = 4
+
+
+def letters(text: str) -> str:
+    """Letters and digits only, case-folded: «🥇 SPECTATOR SPORTS» and «spectator_sports» compare equal."""
+    return re.sub(r"[\W_]+", "", (text or "").casefold())
+
+
+def source_handle(source: str) -> str:
+    value = (source or "").removeprefix("web:").removeprefix("@")
+    return letters(value.rstrip("/").rsplit("/", 1)[-1])
+
+
+def last_line(text_html: str) -> str:
+    """The last visible line, as :func:`letters`; used to learn a channel's repeated ending."""
+    lines = [line for line in plain_lines(text_html) if line]
+    return letters(lines[-1]) if lines and len(lines[-1]) <= FOOTER_LINE_LIMIT else ""
+
+
+def plain_lines(text_html: str) -> list[str]:
+    return [plain(line) for line in (text_html or "").split("\n")]
+
+
+def _balanced(line_html: str) -> bool:
+    stack: list[str] = []
+    for closing, name in _HTML_TAG_RE.findall(line_html):
+        if not closing:
+            stack.append(name.lower())
+        elif not stack or stack.pop() != name.lower():
+            return False
+    return not stack
+
+
+def _is_footer(line_html: str, handle: str, known_endings: frozenset[str] | set[str]) -> bool:
+    text = plain(line_html)
+    if not text or len(text) > FOOTER_LINE_LIMIT or not _balanced(line_html):
+        return False
+    folded = letters(text)
+    return bool(
+        (len(handle) >= 4 and handle in folded)
+        or _FOOTER_LINK_RE.search(text)
+        or _FOOTER_CTA_RE.search(text)
+        or (folded and folded in known_endings)
+    )
+
+
+def strip_source_footer(text_html: str, source: str, known_endings: frozenset[str] | set[str] = frozenset()) -> str:
+    """Remove the source channel's own ending (its name, links, «підпишись») from a news text.
+
+    ``known_endings`` are last lines this channel already used under other posts.
+    """
+    lines = (text_html or "").strip().split("\n")
+    handle = source_handle(source)
+    removed = 0
+    while lines and removed < FOOTER_MAX_LINES:
+        if not plain(lines[-1]):
+            lines.pop()
+        elif _is_footer(lines[-1], handle, known_endings):
+            lines.pop()
+            removed += 1
+        else:
+            break
+    result = "\n".join(lines).strip()
+    return result if plain(result) else (text_html or "").strip()
 
 
 def advertising_reason(text: str) -> str | None:

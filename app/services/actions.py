@@ -18,6 +18,7 @@ from app.core.text import plain
 from app.db import FeedbackRepo, PostsRepo, WorkspaceRepo
 from app.db.feedback import REJECTION_REASONS
 from app.db.posts import FAILED, READY, RECEIVED, REJECTED, SCHEDULED, SKIPPED
+from app.services import imaging
 from app.services.ai.editor import AIEditor, normalize_post_html
 from app.services.ai.images import AIImages
 from app.services.publishing.service import PublishingService, PublishOutcome
@@ -127,8 +128,15 @@ class PostActions:
             ws = await self.workspace.settings(user_id)
             photo_failed = False
             if ws.photo_auto and photos:
-                result = await self.clean_photos(user_id, post_id)
+                result = await self.clean_photos(user_id, post_id)  # AI cleaning puts the logo on itself
                 photo_failed = bool(result.failures) and not result.edited
+            if photos:  # also when the AI cleaning failed: the person sees the post as it would go out
+                try:
+                    await self.brand_photos(user_id, post_id)
+                except Exception:
+                    # Without its logo the post is not published by itself: it waits for the person.
+                    log.warning("Logo was not put on post=%s", post_id, exc_info=True)
+                    photo_failed = True
             if (ws.publish_auto or publish) and not photo_failed:
                 await self.enqueue(user_id, post_id)
         except Exception:
@@ -184,6 +192,30 @@ class PostActions:
                     result.edited += 1
             await self.cards.refresh(user_id, post_id)
         return result
+
+    async def brand_photos(self, user_id: int, post_id: int) -> int:
+        """Put the workspace logo (and template) on photos that do not have it yet. Done by code: free.
+
+        Returns how many photos got it.
+        """
+        post = await self._post(user_id, post_id)
+        if self.images is None or str(post.get("source") or "").startswith("web:"):
+            return 0  # the generated picture is branded when it is made
+        logo, template = await self.images.branding(user_id)
+        if not logo and not template:
+            return 0
+        photos = [m for m in await self.posts.media(post_id) if m["media_type"] == "photo" and not m.get("edited_file_id")]
+        replacements: dict[int, bytes] = {}
+        for item in photos:
+            replacements[item["position"]] = await imaging.brand(await self.media.download(item["original_file_id"]), logo, template)
+        if not replacements:
+            return 0
+        new_ids = await self.cards.replace_media(user_id, post_id, replacements)
+        for item in photos:
+            if item["position"] in new_ids:
+                await self.posts.set_media_edit(item["id"], new_ids[item["position"]])
+        await self.cards.refresh(user_id, post_id)
+        return len(new_ids)
 
     async def restore_photos(self, user_id: int, post_id: int) -> None:
         await self._post(user_id, post_id, EDITABLE)

@@ -63,10 +63,13 @@ class PostsRepo:
         dedupe_key: str | None = None,
         origin_url: str | None = None,
         source_ref: dict | None = None,
+        received_text: str | None = None,
     ) -> int | None:
         """Insert a candidate. Returns ``None`` when the same text already exists (race-safe).
 
         ``source_ref`` keeps what is needed to fetch the media or picture later, after approval.
+        ``received_text`` is the text as it arrived, when ``original_text`` was cleaned: the same
+        message must be recognised as seen whatever the cleaning does.
         """
         rowid, rowcount = await self.db.execute(
             """INSERT OR IGNORE INTO news
@@ -74,7 +77,7 @@ class PostsRepo:
                 dedupe_key, origin_url, source_ref, updated_at)
                VALUES (?,?,?,?,?,'',0,?,?,?,?,?)""",
             (
-                fingerprint(original_text, user_id),
+                fingerprint(received_text or original_text, user_id),
                 int(user_id),
                 source,
                 int(source_message_id),
@@ -138,7 +141,7 @@ class PostsRepo:
 
     async def recent_texts(self, user_id: int, since: datetime, limit: int = 250) -> list[dict]:
         return await self.db.fetchall(
-            """SELECT id, dedupe_key, original_text, rewritten_text, status FROM news
+            """SELECT id, source, dedupe_key, original_text, rewritten_text, status FROM news
                WHERE user_id=? AND created_at>=? AND status NOT IN ('raw','advertising')
                ORDER BY id DESC LIMIT ?""",
             (int(user_id), to_db(since), int(limit)),

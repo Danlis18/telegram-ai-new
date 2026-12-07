@@ -66,7 +66,8 @@ class AIImages:
         except (binascii.Error, ValueError) as exc:
             raise ImageGenerationError("OpenAI returned a corrupted image") from exc
 
-    async def _branding(self, user_id: int) -> tuple[bytes | None, bytes | None]:
+    async def branding(self, user_id: int) -> tuple[bytes | None, bytes | None]:
+        """The workspace logo and photo template, if set."""
         ws = await self.workspace.settings(user_id)
         logo = None
         if ws.brand_logo_b64:
@@ -107,7 +108,7 @@ class AIImages:
             await self.feedback.bump(user_id, "image_errors")
             raise ImageGenerationError(f"Не вдалося обробити фото: {type(exc).__name__}: {str(exc)[:300]}") from exc
         await self.feedback.bump(user_id, "image_edits")
-        logo, template = await self._branding(user_id)
+        logo, template = await self.branding(user_id)
         return await imaging.brand(edited, logo, template)
 
     async def generate(self, user_id: int, context_html: str) -> bytes:
@@ -130,5 +131,5 @@ class AIImages:
             await self.feedback.bump(user_id, "image_errors")
             raise ImageGenerationError(f"Не вдалося згенерувати зображення: {type(exc).__name__}: {str(exc)[:300]}") from exc
         await self.feedback.bump(user_id, "image_generations")
-        logo, template = await self._branding(user_id)
+        logo, template = await self.branding(user_id)
         return await imaging.brand(image, logo, template)

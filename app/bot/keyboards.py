@@ -190,7 +190,7 @@ def autopilot_offer() -> InlineKeyboardMarkup:
 
 
 def confirm_publish(post_id: int, target_title: str) -> InlineKeyboardMarkup:
-    return markup([[main(f"🚀 Так, у «{target_title[:28]}»", f"pubok:{post_id}")], back(f"card:{post_id}", "⬅️ Ні, ще не публікувати")])
+    return markup([[main(f"🚀 Так, у «{target_title[:28]}»", f"pubok:{post_id}")], back(f"pvx:{post_id}", "⬅️ Ні, ще не публікувати")])
 
 
 def schedule_menu(post_id: int, local_now: datetime) -> InlineKeyboardMarkup:

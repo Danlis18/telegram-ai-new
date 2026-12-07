@@ -15,7 +15,15 @@ from app.db import PostsRepo, WorkspaceRepo
 from app.db.posts import ADVERTISING, AI_ERROR, CANDIDATE, DUPLICATE, PROPOSED, RAW, REJECTED
 from app.services.ai.editor import AIEditor
 from app.services.collection_report import CollectionReport
-from app.services.policy import advertising_reason, dedupe_key, find_near_duplicate, is_blocked_geo, is_russia_related
+from app.services.policy import (
+    advertising_reason,
+    dedupe_key,
+    find_near_duplicate,
+    is_blocked_geo,
+    is_russia_related,
+    last_line,
+    strip_source_footer,
+)
 
 log = logging.getLogger(__name__)
 MIN_TEXT_LENGTH = 25
@@ -111,10 +119,13 @@ class Pipeline:
         if ws.require_media and not candidate.media and not candidate.source.startswith("web:"):
             return Outcome("no_media")
 
-        original = candidate.stored_original
-        if await self.posts.seen(user_id, original):
+        received = candidate.stored_original
+        if await self.posts.seen(user_id, received):
             return Outcome("seen")
-        text = plain(candidate.text_html)
+        recent = await self.posts.recent_texts(user_id, utc_now() - DEDUPE_WINDOW)
+        endings = {last_line(row["original_text"]) for row in recent if row.get("source") == candidate.source} - {""}
+        original = strip_source_footer(received, candidate.source, endings)
+        text = plain(original)
         story = plain(candidate.dedupe_text) or text
 
         async def save(status: str, reason: str = "") -> Outcome:
@@ -123,6 +134,7 @@ class Pipeline:
                 source=candidate.source,
                 source_message_id=candidate.message_id,
                 original_text=original,
+                received_text=received,
                 status=status,
                 dedupe_key=dedupe_key(story),
                 origin_url=candidate.origin_url,
@@ -137,10 +149,10 @@ class Pipeline:
             return await save(ADVERTISING, reason)
         if is_blocked_geo(text) if candidate.source.startswith("web:") else is_russia_related(text):
             return await save(REJECTED, "editorial geo filter")
-        recent = await self.posts.recent_texts(user_id, utc_now() - DEDUPE_WINDOW)
-        if same := find_near_duplicate(story, recent):
-            if same["status"] in (CANDIDATE, PROPOSED):
-                await self.posts.mention(user_id, same["id"])
+        # A copy points nowhere useful: the story is matched against the news it copies.
+        if same := find_near_duplicate(story, [row for row in recent if row["status"] != DUPLICATE]):
+            if same["status"] in (CANDIDATE, PROPOSED) and same.get("source") != candidate.source:
+                await self.posts.mention(user_id, same["id"])  # another channel told the same story
             return await save(DUPLICATE, f"same story as post {same['id']}")
         return await save(CANDIDATE)
 
@@ -151,7 +163,7 @@ class Pipeline:
             return Outcome("error", post_id, "post not found")
         source = str(post.get("source") or "")
         try:
-            result = await self.editor.rewrite(user_id, post.get("original_text") or "", source)
+            result = await self.editor.rewrite(user_id, strip_source_footer(post.get("original_text") or "", source), source)
         except Exception as exc:
             log.warning("AI rewrite failed post=%s user=%s: %s", post_id, user_id, exc)
             return self._record(source, Outcome(AI_ERROR, post_id, f"{type(exc).__name__}: {exc}"[:500]))

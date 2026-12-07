@@ -24,6 +24,8 @@ from app.core.timeutil import from_db
 from app.db import FeedbackRepo, PostsRepo, WorkspaceRepo
 from app.db.posts import FAILED, PROPOSED, PUBLISHED, SCHEDULED
 from app.services.ai.editor import normalize_post_html
+from app.services.policy import strip_source_footer
+from app.services.publishing.formatter import render_post
 from app.services.telegram_media import file_value, input_media, sent_file_id
 
 log = logging.getLogger(__name__)
@@ -39,6 +41,7 @@ class CardService:
         self.posts = posts
         self.workspace = workspace
         self.feedback = feedback
+        self._previews: dict[int, tuple[int, list[int]]] = {}  # post id -> chat, preview messages
 
     # ---- rendering ---------------------------------------------------------------------------
     def _local(self, value: str | None) -> str:
@@ -69,7 +72,7 @@ class CardService:
         """A raw news offered before any AI: the person decides whether it is worth rewriting."""
         ref = json.loads(post.get("source_ref") or "{}")
         reasons = " · ".join(ref.get("reasons") or []) or "найкраща з того, що зібрано"
-        original = plain_multiline(post.get("original_text") or "")
+        original = plain_multiline(strip_source_footer(post.get("original_text") or "", str(post.get("source") or "")))
         body = html.escape(original[:OFFER_TEXT_LIMIT] + ("…" if len(original) > OFFER_TEXT_LIMIT else ""))
         text = (
             f"{ui.title('🧪 Пропозиція', 'рейтинг ' + str(int(ref.get('rank') or 0)))}\n"
@@ -183,6 +186,48 @@ class CardService:
             return
         with suppress(BadRequest):
             await self.bot.edit_message_reply_markup(card["chat_id"], card["message_id"], reply_markup=keyboard)
+
+    # ---- the post as the channel will show it -----------------------------------------------------------
+    async def preview(self, user_id: int, post: dict, target: dict, keyboard: InlineKeyboardMarkup) -> None:
+        """Send the post exactly as it goes to ``target``: its media, text and the channel signature.
+
+        Telegram does not allow buttons under an album, so then the question comes as a message of its own.
+        """
+        post_id = int(post["id"])
+        await self.close_preview(post_id)
+        body = render_post(post.get("rewritten_text") or "", target.get("signature_html"))
+        items = [(m["media_type"], m.get("edited_file_id") or m["original_file_id"]) for m in await self.posts.media(post_id)][:10]
+        fits = utf16_len(plain_multiline(body)) <= CAPTION_LIMIT
+        channel = html.escape(str(target.get("title") or target.get("channel_ref") or ""))
+        sent: list[Message] = []
+        if len(items) == 1 and fits:
+            kind, value = items[0]
+            if kind == "video":
+                sent.append(await self.bot.send_video(user_id, value, caption=body, parse_mode="HTML", reply_markup=keyboard))
+            else:
+                sent.append(await self.bot.send_photo(user_id, value, caption=body, parse_mode="HTML", reply_markup=keyboard))
+        else:
+            if len(items) > 1:
+                album = [
+                    input_media(kind, value, caption=body if index == 0 and fits else None) for index, (kind, value) in enumerate(items)
+                ]
+                sent.extend(await self.bot.send_media_group(user_id, album))
+            elif items:
+                kind, value = items[0]
+                sender = self.bot.send_video if kind == "video" else self.bot.send_photo
+                sent.append(await sender(user_id, value))
+            text = f"👆 Так пост виглядатиме в «{channel}»." if items and fits else body
+            sent.append(
+                await self.bot.send_message(user_id, text, parse_mode="HTML", reply_markup=keyboard, link_preview_options=NO_PREVIEW)
+            )
+        self._previews[post_id] = (user_id, [message.message_id for message in sent])
+        await self._track(user_id, sent)
+
+    async def close_preview(self, post_id: int) -> None:
+        chat_id, message_ids = self._previews.pop(int(post_id), (0, []))
+        for message_id in message_ids:
+            with suppress(TelegramError):
+                await self.bot.delete_message(chat_id, message_id)
 
     async def replace_media(self, user_id: int, post_id: int, replacements: dict[int, bytes]) -> dict[int, str]:
         """Swap media items (position -> new bytes) in the card and return their new file ids."""
