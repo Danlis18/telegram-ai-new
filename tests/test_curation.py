@@ -271,3 +271,50 @@ async def test_approved_web_news_without_a_picture_still_becomes_a_post(desk):
     assert (await desk.s.posts.get(OWNER, offered["id"]))["status"] == "ready"
     assert any(f"pub:{offered['id']}" in desk.chat.buttons(m) for m in desk.chat.messages.values())
     assert "Картинку для поста не вдалося зробити" in desk.chat.last.text
+
+
+# ---- an offer Telegram does not take ---------------------------------------------------------------
+
+
+def _refuse(chat, error) -> list:
+    attempts = []
+
+    async def refuse(*args, **kwargs):
+        attempts.append(args)
+        raise error
+
+    chat.send_message = chat.send_photo = refuse
+    return attempts
+
+
+async def test_an_offer_to_a_person_who_blocked_the_bot_does_not_freeze_the_offers(desk, monkeypatch):
+    from telegram.error import Forbidden
+
+    post_id = await desk.collect("chan", 10, "Новина: " + LONG)
+    sends = desk.chat.send_photo
+    attempts = _refuse(desk.chat, Forbidden("bot was blocked by the user"))
+    assert await desk.s.curator.tick(OWNER) == "unreachable"
+    assert (await desk.s.posts.get(OWNER, post_id))["status"] == "candidate", "still there to offer later"
+    assert await desk.s.curator.tick(OWNER) == "unreachable" and len(attempts) == 1, "not retried every minute"
+
+    desk.chat.send_photo = sends
+    later = utc_now() + timedelta(hours=7)
+    monkeypatch.setattr("app.services.curator.utc_now", lambda: later)
+    assert await desk.s.curator.tick(OWNER) == "offered", "tried again once the pause is over"
+
+
+async def test_a_waiting_offer_whose_card_never_arrived_is_sent_again(desk):
+    post_id = await desk.collect("chan", 10, "Новина: " + LONG)
+    await desk.s.posts.update(OWNER, post_id, status="proposed")  # what the old version left behind
+    assert await desk.s.curator.tick(OWNER) == "waiting"
+    assert desk.chat.last.photo and f"cpa:{post_id}" in desk.chat.buttons()
+
+
+async def test_asking_for_an_offer_says_when_telegram_does_not_take_it(desk):
+    from telegram.error import NetworkError
+
+    post_id = await desk.collect("chan", 10, "Новина: " + LONG)
+    _refuse(desk.chat, NetworkError("timed out"))
+    with pytest.raises(ActionError, match="Не вдалося надіслати пропозицію"):
+        await desk.s.curator.tick(OWNER, force=True)
+    assert (await desk.s.posts.get(OWNER, post_id))["status"] == "candidate"
