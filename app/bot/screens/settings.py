@@ -44,6 +44,7 @@ class SettingsScreens(Screens):
             "set": self.settings,
             "mode": self.mode,
             "tgl": self.toggle,
+            "auto": self.autopilot,
             "qt": self.quotas,
             "qtp": self.quota_preset,
             "qte": self.quota,
@@ -76,7 +77,7 @@ class SettingsScreens(Screens):
         key = await self.s.ai.key_status(turn.uid)
         openai = "власний" if key["custom"] else "спільний" if key["shared_available"] else "немає"
         rows: kb.Rows = [
-            [kb.button(f"🚦 Публікація · {'автоматично' if ws.publish_auto else 'вручну'}", "mode")],
+            [kb.button(f"🚦 Публікація · {'автопілот' if ws.autopilot else 'навчання'}", "mode")],
             [kb.button(f"📊 Кількість · {ui.up_to(sum(ws.quotas.values()))} на день", "qt")],
             [kb.button("✍️ Тексти й тематика", "ai"), kb.button("🖼 Фото", "pho")],
             [kb.button(f"🔑 Ключ OpenAI · {openai}", "key")],
@@ -89,20 +90,42 @@ class SettingsScreens(Screens):
 
     async def mode(self, turn: Turn) -> None:
         ws = await self.s.workspace.settings(turn.uid)
+        accuracy = await self.s.curator.accuracy(turn.uid)
+        learned = (
+            f"Вгадую твій вибір: {accuracy.approved} з {accuracy.total} останніх перших пропозицій, рішень усього: {accuracy.decisions}."
+            if accuracy.total
+            else "Рішень ще немає: схвалюй або відхиляй пропозиції, і я вчитимусь."
+        )
         text = (
-            f"{ui.title('🚦 Публікація')}\n\n<b>Вручну</b>: кожен пост чекає на твоє рішення.\n\n"
-            "<b>Автоматично</b>: готові пости самі стають у чергу й виходять із вибраним інтервалом. "
-            "Спочатку перевір кілька постів вручну."
+            f"{ui.title('🚦 Публікація')}\n\n"
+            "<b>🎓 Навчання</b>: коли звільняється місце в розкладі, я пропоную найцікавішу новину без AI. "
+            "Переписую лише ту, яку ти схвалиш.\n\n"
+            "<b>🤖 Автопілот</b>: вибираю, переписую й ставлю в чергу сам.\n\n"
+            f"{learned}" + ("" if ws.autopilot else "\n\n<b>Схвалений і переписаний пост</b>: чекає на тебе або сам стає в чергу.")
         )
         rows = [
             [
-                kb.button(kb.choice(not ws.publish_auto, "Вручну"), "tgl:manual"),
-                kb.button(kb.choice(ws.publish_auto, "Автоматично"), "tgl:auto"),
+                kb.button(kb.choice(not ws.autopilot, "🎓 Навчання"), "auto:off"),
+                kb.button(kb.choice(ws.autopilot, "🤖 Автопілот"), "auto:on"),
+            ],
+            []
+            if ws.autopilot
+            else [
+                kb.button(kb.choice(not ws.publish_auto, "✋ Пост чекає"), "tgl:manual"),
+                kb.button(kb.choice(ws.publish_auto, "⏳ Сам у чергу"), "tgl:auto"),
             ],
             [kb.button(kb.toggle(not ws.require_media, "Брати новини без фото"), "tgl:media")],
             kb.back("set"),
         ]
         await turn.show(text, rows)
+
+    async def autopilot(self, turn: Turn) -> None:
+        enable = turn.arg() == "on"
+        await self.s.workspace.set_setting(turn.uid, "selection_mode", "autopilot" if enable else "approve")
+        await self.s.workspace.set_setting(turn.uid, "autopilot_offered", True)
+        await turn.toast("Автопілот увімкнено: публікую сам" if enable else "Навчання: пропоную, ти вирішуєш")
+        self.s.curator.wake()
+        await self.mode(turn)
 
     async def toggle(self, turn: Turn) -> None:
         ws = await self.s.workspace.settings(turn.uid)

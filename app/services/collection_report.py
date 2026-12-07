@@ -22,7 +22,7 @@ PERIOD_SECONDS = 900
 NOTICE_EVERY = timedelta(hours=6)
 NO_CREDITS, RATE_LIMIT, OTHER = "no OpenAI credits", "OpenAI rate limit", "other"
 # Order of the summary: what reached the person first, then why the rest did not.
-ORDER = ("ready", "ai_error", "rejected", "duplicate", "advertising", "raw", "no_media", "seen", "quota", "paused", "error")
+ORDER = ("candidate", "rewritten", "ai_error", "rejected", "duplicate", "advertising", "raw", "no_media", "seen", "paused", "error")
 NO_CREDITS_NOTICE = (
     "⚠️ <b>OpenAI не приймає запити: на рахунку закінчилися кошти</b>\n\n"
     "Новини надходять, але AI не може їх переписати, тому вони пропускаються.\n\n"

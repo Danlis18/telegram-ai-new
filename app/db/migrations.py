@@ -260,8 +260,35 @@ async def _m002_platform(tx: Transaction) -> None:
         await tx.execute(statement)
 
 
+async def _m003_curation(tx: Transaction) -> None:
+    """News are collected without AI and offered one by one; decisions teach the ranking."""
+    await _ensure_column(tx, "news", "mentions", "INTEGER NOT NULL DEFAULT 1")
+    await _ensure_column(tx, "news", "selected_at", "DATETIME")
+    await _ensure_column(tx, "news", "source_ref", "TEXT")
+    await tx.execute(
+        """CREATE TABLE IF NOT EXISTS selection_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            news_id INTEGER,
+            source TEXT NOT NULL,
+            tokens TEXT NOT NULL DEFAULT '',
+            decision TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            first_offer INTEGER NOT NULL DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"""
+    )
+    await tx.execute("CREATE INDEX IF NOT EXISTS idx_selection_user ON selection_feedback(user_id, id)")
+    # News that only failed because the OpenAI account had no money were never really judged:
+    # offer the recent ones again instead of losing them.
+    await tx.execute(
+        """UPDATE news SET status='candidate', last_error=NULL
+           WHERE status='ai_error' AND created_at>=datetime('now','-2 day')
+             AND (last_error LIKE '%no credits remaining%' OR last_error LIKE '%insufficient_quota%')"""
+    )
+
+
 Migration = Callable[[Transaction], Awaitable[None]]
-MIGRATIONS: tuple[Migration, ...] = (_m001_baseline, _m002_platform)
+MIGRATIONS: tuple[Migration, ...] = (_m001_baseline, _m002_platform, _m003_curation)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

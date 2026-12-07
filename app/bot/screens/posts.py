@@ -12,6 +12,7 @@ from app.bot import ui
 from app.bot.turn import Screens, Turn
 from app.core.text import headline, plain_multiline, supported_only
 from app.core.timeutil import from_db, utc_now
+from app.db.feedback import REJECTION_REASONS
 from app.db.posts import FAILED, PUBLISHABLE_STATUSES, READY, SCHEDULED
 from app.services.actions import ActionError
 from app.services.ai.editor import normalize_post_html
@@ -70,8 +71,19 @@ class PostScreens(Screens):
             "rj": self.reject_menu,
             "rjr": self.reject,
             "rjc": self.reject_ask,
+            "cnow": self.offer_now,
+            "cpa": self.offer_approve,
+            "cpn": self.offer_next,
+            "cpr": self.offer_reasons,
+            "cprr": self.offer_decline,
+            "cprc": self.offer_reason_ask,
         }
-        self.answers = {"edit_text": self.edit, "schedule": self.schedule, "reject": self.reject_with_reason}
+        self.answers = {
+            "edit_text": self.edit,
+            "schedule": self.schedule,
+            "reject": self.reject_with_reason,
+            "offer_reason": self.offer_decline_with_reason,
+        }
 
     async def _post(self, turn: Turn) -> dict:
         post = await self.s.posts.get(turn.uid, turn.number())
@@ -105,14 +117,19 @@ class PostScreens(Screens):
         await turn.show(f"{ui.title(title, ui.posts(len(rows)))}\n\nНатисни на пост, щоб відкрити його.", [*buttons, kb.back()])
 
     async def _review(self, turn: Turn, after: int | None) -> None:
-        """Open the next waiting post; from the last one start over with the skipped ones."""
+        """Open the waiting offer, then the next ready post; from the last one start over with the skipped ones."""
+        offer = await self.s.posts.proposal(turn.uid)
+        if offer and after is None:
+            await self.s.cards.send(turn.uid, offer)
+            return
         ids = [int(row["id"]) for row in await self.s.posts.list(turn.uid, (READY,), limit=200, order="score DESC, id DESC")]
         if not ids or ids == [after]:
             if ids:
                 await turn.toast("Це єдиний готовий пост")
                 return
-            text = "Усе переглянуто. Нові пости прийдуть сюди самі."
-            await turn.show(f"{ui.title('📰 Пости')}\n\n{text}", [[kb.button("🗓 План", "q:s"), kb.button(kb.NAV_MENU, "m")]])
+            text = "Готових постів немає. Коли звільниться місце в розкладі, я запропоную найцікавішу новину."
+            rows = [[kb.main("🧪 Запропонувати новину зараз", "cnow")], [kb.button("🗓 План", "q:s"), kb.button(kb.NAV_MENU, "m")]]
+            await turn.show(f"{ui.title('📰 Пости')}\n\n{text}", rows)
             return
         index = ids.index(after) + 1 if after in ids else 0
         index %= len(ids)
@@ -285,6 +302,54 @@ class PostScreens(Screens):
     async def target_set(self, turn: Turn) -> None:
         await self.s.actions.set_target(turn.uid, turn.number(), turn.number(1))
         await turn.toast("Канал змінено")
+
+    # ---- offers: a raw news before any AI --------------------------------------------------------------------
+    async def offer_now(self, turn: Turn) -> None:
+        result = await self.s.curator.tick(turn.uid, force=True)
+        messages = {
+            "offered": "Ось найцікавіша новина з тих, що є",
+            "waiting": "Пропозиція вже чекає на тебе, ось вона",
+            "published": "Автопілот узяв найкращу новину",
+            "empty": "Поки нічого не зібрано. Щойно прийде новина, я її запропоную",
+            "no_channel": "Спершу додай канал: Меню → Канали",
+        }
+        await turn.toast(messages.get(result, "Зараз нічого запропонувати"), alert=result in {"empty", "no_channel"})
+
+    async def offer_approve(self, turn: Turn) -> None:
+        await turn.toast("Переписую, це до хвилини…")
+        await self.s.bot.send_chat_action(turn.uid, ChatAction.TYPING)
+        await self.s.curator.approve(turn.uid, turn.number())
+
+    async def _decline(self, turn: Turn, reason: str) -> None:
+        result = await self.s.curator.decline(turn.uid, turn.number() if turn.args else turn.data["post_id"], reason)
+        if result == "empty":
+            await turn.send(ui.hint("Інших цікавих новин поки немає. Щойно з’являться, запропоную."))
+
+    async def offer_next(self, turn: Turn) -> None:
+        await turn.toast("Шукаю іншу…")
+        await self._decline(turn, "")
+
+    async def offer_reasons(self, turn: Turn) -> None:
+        post_id = turn.number()
+        await self.s.cards.show_markup(turn.uid, post_id, kb.offer_reasons(post_id))
+
+    async def offer_decline(self, turn: Turn) -> None:
+        code = turn.arg(1)
+        await turn.toast("Запам’ятав. Шукаю іншу…")
+        await self._decline(turn, REJECTION_REASONS.get(code, code))
+
+    async def offer_reason_ask(self, turn: Turn) -> None:
+        post_id = turn.number()
+        text = f"{ui.title('🗑 Чому не ця?')}\n\nНапиши коротко. Я врахую це, коли вибиратиму наступні новини."
+        await turn.ask_below("offer_reason", text, post_id=post_id)
+
+    async def offer_decline_with_reason(self, turn: Turn) -> None:
+        if not turn.text:
+            raise ActionError("Напиши причину текстом")
+        post_id = turn.data["post_id"]
+        await turn.accept("Запам’ятав")
+        turn.args = [str(post_id)]
+        await self._decline(turn, turn.text)
 
     # ---- rejection ---------------------------------------------------------------------------------------
     async def reject_menu(self, turn: Turn) -> None:

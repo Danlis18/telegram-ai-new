@@ -12,10 +12,10 @@ from app.core.config import Settings
 from app.core.text import plain
 from app.core.timeutil import utc_now
 from app.db import PostsRepo, WorkspaceRepo
-from app.db.posts import ADVERTISING, AI_ERROR, DUPLICATE, RAW, READY, RECEIVED, REJECTED
+from app.db.posts import ADVERTISING, AI_ERROR, CANDIDATE, DUPLICATE, PROPOSED, RAW, REJECTED
 from app.services.ai.editor import AIEditor
 from app.services.collection_report import CollectionReport
-from app.services.policy import QuotaPolicy, advertising_reason, dedupe_key, is_blocked_geo, is_near_duplicate, is_russia_related
+from app.services.policy import advertising_reason, dedupe_key, find_near_duplicate, is_blocked_geo, is_russia_related
 
 log = logging.getLogger(__name__)
 MIN_TEXT_LENGTH = 25
@@ -47,9 +47,10 @@ class Candidate:
     origin_url: str | None = None
     # Web candidates have no source media: an image is produced after the text is approved.
     creative: Callable[[int, str], Awaitable[bytes]] | None = None
-    extra_note: str = ""
     # Text used for story comparison when ``text_html`` also contains instructions for the editor.
     dedupe_text: str = ""
+    # What is needed to fetch the media or the picture again after approval (message ids, image url).
+    source_ref: dict = field(default_factory=dict)
 
     @property
     def stored_original(self) -> str:
@@ -64,49 +65,50 @@ class Outcome:
 
 
 class Pipeline:
+    """Two steps with a person (or the autopilot) in between.
+
+    ``collect`` keeps a news as a candidate after the free filters, without any AI. ``develop``
+    pays for the AI only for the one news that was chosen.
+    """
+
     def __init__(
         self,
         settings: Settings,
         posts: PostsRepo,
         workspace: WorkspaceRepo,
-        quotas: QuotaPolicy,
         editor: AIEditor,
-        cards,
-        actions,
         report: CollectionReport | None = None,
     ) -> None:
         self.settings = settings
         self.posts = posts
         self.workspace = workspace
-        self.quotas = quotas
         self.editor = editor
-        self.cards = cards
-        self.actions = actions
         self.report = report
         self._locks: dict[int, asyncio.Lock] = {}
 
     def _lock(self, user_id: int) -> asyncio.Lock:
         return self._locks.setdefault(int(user_id), asyncio.Lock())
 
-    async def process(self, candidate: Candidate, user_id: int, *, bypass_cooldown: bool = False) -> Outcome:
-        async with self._lock(user_id):
-            try:
-                outcome = await self._process(candidate, user_id, bypass_cooldown=bypass_cooldown)
-            except Exception:
-                log.exception("Pipeline failed source=%s msg=%s user=%s", candidate.source, candidate.message_id, user_id)
-                outcome = Outcome("error")
+    def _record(self, source: str, outcome: Outcome) -> Outcome:
         if self.report is not None:
-            self.report.record(candidate.source, outcome.status, outcome.reason)
+            self.report.record(source, outcome.status, outcome.reason)
         return outcome
 
-    async def _process(self, candidate: Candidate, user_id: int, *, bypass_cooldown: bool) -> Outcome:
+    async def collect(self, candidate: Candidate, user_id: int) -> Outcome:
+        async with self._lock(user_id):
+            try:
+                outcome = await self._collect(candidate, user_id)
+            except Exception:
+                log.exception("Collecting failed source=%s msg=%s user=%s", candidate.source, candidate.message_id, user_id)
+                outcome = Outcome("error")
+        return self._record(candidate.source, outcome)
+
+    async def _collect(self, candidate: Candidate, user_id: int) -> Outcome:
         ws = await self.workspace.settings(user_id)
         if ws.paused:
             return Outcome("paused")
-        decision = await self.quotas.check(user_id, ws, check_cooldown=not bypass_cooldown)
-        if not decision.allowed:
-            return Outcome("quota", reason=decision.reason)
-        if ws.require_media and not candidate.media and candidate.creative is None:
+        # A web news gets its picture after approval, so only Telegram news can lack media.
+        if ws.require_media and not candidate.media and not candidate.source.startswith("web:"):
             return Outcome("no_media")
 
         original = candidate.stored_original
@@ -124,9 +126,10 @@ class Pipeline:
                 status=status,
                 dedupe_key=dedupe_key(story),
                 origin_url=candidate.origin_url,
+                source_ref={**candidate.source_ref, "media": len(candidate.media)},
             )
             log.info("Candidate %s/%s user=%s -> %s %s", candidate.source, candidate.message_id, user_id, status, reason)
-            return Outcome(status, post_id, reason)
+            return Outcome(status, post_id, reason) if post_id else Outcome("seen")
 
         if len(text) < MIN_TEXT_LENGTH:
             return await save(RAW, "short text")
@@ -135,40 +138,25 @@ class Pipeline:
         if is_blocked_geo(text) if candidate.source.startswith("web:") else is_russia_related(text):
             return await save(REJECTED, "editorial geo filter")
         recent = await self.posts.recent_texts(user_id, utc_now() - DEDUPE_WINDOW)
-        if is_near_duplicate(story, [row.get("dedupe_key") or "" for row in recent]):
-            return await save(DUPLICATE, "same story already received")
+        if same := find_near_duplicate(story, recent):
+            if same["status"] in (CANDIDATE, PROPOSED):
+                await self.posts.mention(user_id, same["id"])
+            return await save(DUPLICATE, f"same story as post {same['id']}")
+        return await save(CANDIDATE)
 
-        outcome = await save(RECEIVED)
-        post_id = outcome.post_id
-        if not post_id:
-            return Outcome("seen")
+    async def develop(self, user_id: int, post_id: int, *, approved: bool) -> Outcome:
+        """Rewrite the chosen news. A person's approval overrides the AI's own doubts about it."""
+        post = await self.posts.get(user_id, post_id)
+        if not post:
+            return Outcome("error", post_id, "post not found")
+        source = str(post.get("source") or "")
         try:
-            result = await self.editor.rewrite(user_id, candidate.text_html + candidate.extra_note, candidate.source)
+            result = await self.editor.rewrite(user_id, post.get("original_text") or "", source)
         except Exception as exc:
-            await self.posts.update(user_id, post_id, status=AI_ERROR, last_error=f"{type(exc).__name__}: {exc}"[:500])
             log.warning("AI rewrite failed post=%s user=%s: %s", post_id, user_id, exc)
-            return Outcome(AI_ERROR, post_id, str(exc))
-
-        ready = result.publish and result.score >= self.settings.min_publish_score and bool(result.text)
-        await self.posts.update(
-            user_id,
-            post_id,
-            rewritten_text=result.text,
-            score=result.score,
-            status=RECEIVED if ready else REJECTED,  # READY is set by deliver_ready once the media is stored
-            last_error=None if ready else result.reason[:500],
-        )
-        if not ready:
+            return self._record(source, Outcome(AI_ERROR, post_id, f"{type(exc).__name__}: {exc}"[:500]))
+        if not result.text or (not approved and (not result.publish or result.score < self.settings.min_publish_score)):
             log.info("AI rejected post=%s score=%s: %s", post_id, result.score, result.reason[:200])
-            return Outcome(REJECTED, post_id, result.reason)
-
-        try:
-            await self.actions.deliver_ready(user_id, post_id, candidate)
-        except Exception as exc:
-            # Without a delivered card the post has no stored media: keep it out of the publishable queue.
-            await self.posts.transition(
-                user_id, post_id, (RECEIVED,), AI_ERROR, last_error=f"Картку не доставлено: {type(exc).__name__}: {exc}"[:500]
-            )
-            log.exception("Delivering post=%s to user=%s failed", post_id, user_id)
-            return Outcome(AI_ERROR, post_id, str(exc))
-        return Outcome(READY, post_id)
+            return self._record(source, Outcome(REJECTED, post_id, result.reason or "AI returned no text"))
+        await self.posts.update(user_id, post_id, rewritten_text=result.text, score=result.score)
+        return self._record(source, Outcome("rewritten", post_id))

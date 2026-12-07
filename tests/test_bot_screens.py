@@ -24,13 +24,17 @@ from app.bot import screens
 from app.bot.application import BotApplication
 from app.bot.cards import CardService
 from app.core.config import Settings
+from app.core.health import HealthRegistry
 from app.core.text import plain_multiline, utf16_len
 from app.core.timeutil import to_db, utc_now
 from app.db.feedback import REJECTION_REASONS
 from app.services.actions import PostActions
 from app.services.ai.client import OpenAIRouter
+from app.services.ai.editor import RewriteResult
 from app.services.channel_access import Channel
+from app.services.curator import Curator
 from app.services.overview import OverviewService
+from app.services.pipeline import Candidate, MediaItem, Pipeline
 from app.services.policy import QuotaPolicy
 from app.services.publishing.service import PublishingService
 
@@ -214,6 +218,18 @@ class Sender:
         return [1]
 
 
+class FakeEditor:
+    """The AI: counts calls, so tests can prove when tokens were spent."""
+
+    def __init__(self):
+        self.result = RewriteResult(True, 88, "<b>Переписано</b> штучним інтелектом", "ok")
+        self.calls = 0
+
+    async def rewrite(self, user_id, text, source, **_):
+        self.calls += 1
+        return self.result
+
+
 def build(repos, *, brand="Auto Posting", shared_key=None):
     workspace, posts, feedback = repos
     settings = Settings(_env_file=None, telegram_bot_token="123456:TEST-token", admin_user_id=OWNER, brand_name=brand,
@@ -222,7 +238,27 @@ def build(repos, *, brand="Auto Posting", shared_key=None):
     ai = OpenAIRouter(settings, workspace, feedback, SimpleNamespace(encrypt=lambda v: "enc:" + v, decrypt=lambda v: v[4:]))
     publishing = PublishingService(settings, posts, workspace, sender, Sender())
     cards = CardService(settings, chat, posts, workspace, feedback)
-    reader = SimpleNamespace(online=False, configured=False, source_status=lambda: {"active": 1})
+    fetched = []
+
+    async def fetch_media(source, message_ids):
+        fetched.append((source, list(message_ids)))
+
+        async def load():
+            return png()
+
+        return [MediaItem("photo", message_ids[0], load)]
+
+    async def picture(user_id, text):
+        return png()
+
+    reader = SimpleNamespace(online=False, configured=False, source_status=lambda: {"active": 1}, fetch_media=fetch_media, fetched=fetched)
+    web = SimpleNamespace(creative_for=lambda ref: picture)
+    editor = FakeEditor()
+    pipeline = Pipeline(settings, posts, workspace, editor)
+    actions = PostActions(settings, posts, workspace, feedback, None, None, publishing, cards, None)
+    quotas = QuotaPolicy(posts, settings.tz)
+    curator = Curator(settings, posts, workspace, feedback, quotas, pipeline, actions, cards, reader, web, HealthRegistry())
+    actions.after_reject = curator.wake
 
     async def verify(user_id, ref, title=""):
         if ref == "@foreign":
@@ -231,8 +267,8 @@ def build(repos, *, brand="Auto Posting", shared_key=None):
 
     services = SimpleNamespace(
         settings=settings, bot=chat, workspace=workspace, posts=posts, feedback=feedback, cards=cards, ai=ai, publishing=publishing,
-        actions=PostActions(settings, posts, workspace, feedback, None, None, publishing, cards, None),
-        quotas=QuotaPolicy(posts, settings.tz), reader=reader, channel_access=SimpleNamespace(verify=verify),
+        actions=actions, quotas=quotas, reader=reader, channel_access=SimpleNamespace(verify=verify), pipeline=pipeline,
+        curator=curator, editor=editor, web=web,
         premium=SimpleNamespace(online=False, configured=True), sources_changed=lambda: None, bot_username="",
         overview=OverviewService(workspace, posts, ai, reader), sender=sender,
     )  # fmt: skip
@@ -264,6 +300,10 @@ async def world(repos):
     template = await s.feedback.add_template(OWNER, NASTY, b"png")
     await s.workspace.add_user(5, NASTY)
     await s.feedback.add_rejection(OWNER, {"id": 1}, next(iter(REJECTION_REASONS)))
+    await s.workspace.set_setting(OWNER, "require_media", False)
+    for index in range(3):  # raw news waiting to be offered
+        await s.pipeline.collect(Candidate(f"raw{index}", 200 + index, f"{NASTY} сира новина {index} про турнір і фінал " * 4, []), OWNER)
+    await s.workspace.set_setting(OWNER, "require_media", True)
     app = BotApplication(s)
     yield SimpleNamespace(s=s, app=app, me=Person(app, s.bot), chat=s.bot, ids=ids, main=main, second=second, template=template)
     await s.ai.close()
@@ -294,11 +334,42 @@ async def test_every_reachable_button_works(world, monkeypatch):
     errors = []
     monkeypatch.setattr("app.bot.application.log.exception", lambda *a: errors.append(a))
     # Pressed last, each from its own screen: they remove what other buttons need.
-    destructive = {"chtxok", "chsxok", "keyxok", "logoxok", "tpld", "ust", "pubok", "rjr", "uns", "qn", "sp", "spt", "spd"}
+    destructive = {
+        "chtxok",
+        "chsxok",
+        "keyxok",
+        "logoxok",
+        "tpld",
+        "ust",
+        "pubok",
+        "rjr",
+        "uns",
+        "qn",
+        "sp",
+        "spt",
+        "spd",
+        "cpa",
+        "cpn",
+        "cprr",
+    }
     ready, scheduled, failed = world.ids["ready"], world.ids["scheduled"], world.ids["failed"]
     await world.s.posts.replace_media(ready, [{"media_type": "photo", "original_file_id": "F", "edited_file_id": "E"}])
 
-    queue = ["m", "help", f"p:{ready}", f"p:{scheduled}", f"p:{failed}", f"p:{world.ids['published']}", "mn", "chta", "del", "x", "webon"]
+    queue = [
+        "m",
+        "help",
+        f"p:{ready}",
+        f"p:{scheduled}",
+        f"p:{failed}",
+        f"p:{world.ids['published']}",
+        "mn",
+        "chta",
+        "del",
+        "x",
+        "webon",
+        "q",
+        "cnow",
+    ]
     seen, removing, unknown = set(queue), [], set()
     while queue:
         data = queue.pop(0)
@@ -619,7 +690,7 @@ async def test_decision_offers_the_next_post(world):
     await me.press(f"sch:{ids['ready2']}")
     await me.press(f"sp:{ids['ready2']}:30")
     await me.write(kb.NAV_POSTS)
-    assert "Усе переглянуто" in chat.last.text
+    assert "Готових постів немає" in chat.last.text and "cnow" in chat.buttons()
 
 
 async def test_queue_button_never_publishes_by_surprise(world):

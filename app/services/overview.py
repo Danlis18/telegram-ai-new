@@ -6,10 +6,11 @@ The bot's home screen and the Mini App show the same picture, so it is computed 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from app.core.timeutil import from_db
+from app.core.timeutil import from_db, utc_now
 from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
+from app.services.selection import FRESH_HOURS
 
 ONLINE, OFFLINE, OFF = "online", "offline", "off"
 
@@ -37,6 +38,9 @@ class Overview:
     web: bool
     fixtures: bool
     steps: tuple[Step, ...]
+    proposed: bool = False  # an offer waits for the person's decision
+    candidates: int = 0  # collected in the freshness window, not offered yet
+    autopilot: bool = False
 
     @property
     def current_step(self) -> Step | None:
@@ -61,6 +65,8 @@ class OverviewService:
         sources = await self.workspace.count_sources(user_id)
         key = await self.ai.key_status(user_id)
         planned = await self.posts.list(user_id, (SCHEDULED,), limit=1, order="scheduled_at ASC")
+        proposed = await self.posts.proposal(user_id) is not None
+        candidates = await self.posts.count_candidates(user_id, utc_now() - timedelta(hours=FRESH_HOURS))
         telegram = ONLINE if self.reader.online else OFFLINE if self.reader.configured else OFF
         # Telegram sources without a session collect nothing, so they do not complete the step.
         collecting = ws.web_enabled or (sources > 0 and telegram != OFF)
@@ -100,4 +106,7 @@ class OverviewService:
             web=ws.web_enabled,
             fixtures=ws.fixtures_enabled,
             steps=steps,
+            proposed=proposed,
+            candidates=candidates,
+            autopilot=ws.autopilot,
         )

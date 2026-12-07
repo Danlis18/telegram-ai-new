@@ -236,16 +236,16 @@
 
   async function showPosts() {
     await refreshOverview();
-    const items = await loadList("ready");
-    const { failed } = state.boot.overview;
+    const [items, offers] = await Promise.all([loadList("ready"), loadList("proposed")]);
+    const { failed, candidates } = state.boot.overview;
     const alarm = failed ? `<section class="card bad"><b>Не вдалося опублікувати: ${posts(failed)}</b><div class="btns">${button("Подивитися", 'data-tab="plan"')}</div></section>` : "";
-    if (!items.length) {
-      const idle = !state.boot.overview.current_step
-        ? empty("Нових постів немає", "Вони з’являться тут самі, щойно бот знайде новини.") : "";
-      return setupCard() + alarm + idle;
-    }
+    const offer = offers.length
+      ? `<h3>Пропозиція чекає на тебе</h3>${offers.map((p) => postCard(p, "proposed")).join("")}`
+      : `<div class="card"><p class="dim">Зібрано новин за 8 год: ${candidates}. Коли звільниться місце в розкладі, я запропоную найцікавішу; AI перепише лише ту, яку ти візьмеш.</p>
+        <div class="btns">${button(labelled("play", "Запропонувати новину зараз"), 'data-action="offer-now"')}</div></div>`;
+    if (!items.length) return setupCard() + alarm + offer;
     const start = state.boot.overview.current_step === "first_post" ? "" : button(labelled("play", `Переглянути по черзі · ${posts(items.length)}`), 'data-action="review"', "primary");
-    return `${setupCard()}${alarm}${start ? `<div style="margin-bottom:12px">${start}</div>` : ""}${items.map((p) => postCard(p, "ready")).join("")}`;
+    return `${setupCard()}${alarm}${offer}${start ? `<div style="margin:12px 0">${start}</div>` : ""}${items.map((p) => postCard(p, "ready")).join("")}`;
   }
 
   async function showPlan() {
@@ -298,7 +298,9 @@
     $$('[data-action="prev"],[data-action="next"]', viewer.el).forEach((b) => { b.hidden = !many; });
     const media = post.media.map((m) => (m.type === "video"
       ? `<video src="${esc(m.url)}" controls preload="metadata"></video>` : `<img src="${esc(m.url)}" alt="">`)).join("");
-    const facts = [`${sourceName(post.source)} → ${post.target ? post.target.title : "канал не вибрано"}`, `AI ${post.score}%`];
+    const facts = post.status === "proposed"
+      ? [`${sourceName(post.source)} → ${post.target ? post.target.title : "канал не вибрано"}`, ...post.reasons]
+      : [`${sourceName(post.source)} → ${post.target ? post.target.title : "канал не вибрано"}`, `AI ${post.score}%`];
     if (post.status === "scheduled") facts.push(`вийде ${when(post.scheduled_at)}`);
     if (post.status === "published") facts.push(`опубліковано ${when(post.published_at)}`);
     const scroll = $(".scroll", viewer.el);
@@ -309,6 +311,10 @@
   }
 
   function viewerBar(post) {
+    if (post.status === "proposed") {
+      return `<div class="tools" style="grid-template-columns:1fr 1fr"><button type="button" class="danger" data-action="offer-reasons">${icon("trash")}Не те</button><button type="button" data-action="offer-next">${icon("forward")}Інша новина</button></div>
+        <div class="decide">${button(labelled("check", "Беру — переписати"), 'data-action="approve"', "primary wide")}</div>`;
+    }
     if (!["ready", "scheduled", "failed"].includes(post.status)) return button("Закрити", 'data-action="close"');
     const tool = (action, name, label, cls = "") => `<button type="button" class="${cls}" data-action="${action}">${icon(name)}${label}</button>`;
     const tools = `<div class="tools">${tool("reject", "trash", "Відхилити", "danger")}${tool("edit", "edit", "Текст")}${tool("schedule", "calendar", "Час")}${tool("more", "more", "Ще")}</div>`;
@@ -418,6 +424,34 @@
       const post = await act(btn, () => postAction("target", { target_id: Number(btn.dataset.id) }));
       if (post) { await closeLayer(true); await closeLayer(true); renderViewer(post); toast("Канал змінено"); }
     },
+    async approve(btn) {
+      toast("Переписую, це до хвилини…");
+      const post = await act(btn, () => postAction("approve"));
+      if (!post) return;
+      viewer.list = "ready";
+      renderViewer(post);
+      toast("Готово: новина переписана");
+    },
+    async "offer-next"(btn) {
+      const result = await act(btn, () => postAction("decline", { reason: "", custom: "" }));
+      if (result) offerResult(result.result);
+    },
+    "offer-reasons"() {
+      const reasons = [["stale", "Неактуальна"], ["weak", "Нецікава"], ["duplicate", "Вже було"], ["topic", "Не та тема"], ["bad_source", "Ненадійне джерело"]];
+      sheet(`<h2>Чому не ця?</h2><p class="dim">Я врахую це, коли вибиратиму наступні новини.</p>
+        <div class="btns two">${reasons.map(([code, label]) => button(label, `data-action="offer-decline" data-reason="${code}"`)).join("")}</div>
+        <label class="field"><span>Або своя причина</span><textarea id="offerReason" style="min-height:70px"></textarea></label>
+        <div class="btns">${button("Не брати з цією причиною", 'data-action="offer-decline" data-reason="custom"', "danger")}${button("Скасувати", 'data-action="close"', "plain")}</div>`);
+    },
+    async "offer-decline"(btn) {
+      const { reason } = btn.dataset;
+      const custom = reason === "custom" ? $("#offerReason").value.trim() : "";
+      if (reason === "custom" && !custom) return toast("Напиши причину", { bad: true });
+      const result = await act(btn, () => postAction("decline", { reason: reason === "custom" ? "" : reason, custom }));
+      if (!result) return;
+      await closeLayer(true);
+      offerResult(result.result);
+    },
     async "reject-reason"(btn) {
       const { reason } = btn.dataset;
       const custom = reason === "custom" ? $("#rejectText").value.trim() : "";
@@ -434,6 +468,16 @@
       planAt(btn, value);
     },
   };
+
+  /** After «not this one» the next best news is already offered (or there is none). */
+  async function offerResult(result) {
+    const texts = { offered: "Запам’ятав. Ось наступна новина", empty: "Запам’ятав. Інших цікавих новин поки немає", published: "Автопілот узяв наступну новину" };
+    toast(texts[result] || "Запам’ятав");
+    await closeLayer(true);
+    await show("posts");
+    const next = (state.lists.proposed || [])[0];
+    if (next) openViewer(next.id, "proposed");
+  }
 
   async function undoPlan(id) {
     if (!(await act(null, () => api(`posts/${id}/unschedule`, "POST")))) return;
@@ -617,7 +661,7 @@
     const s = state.boot.settings;
     const key = s.openai.custom ? "власний" : s.openai.shared_available ? "спільний" : "немає";
     return `<div class="list">${toggle("Збір новин", "Вимкни, щоб поставити на паузу", "processing_paused", !s.processing_paused)}</div>
-      <div class="list">${goto("Публікація", s.publish_mode === "auto" ? "автоматично" : "вручну", "mode")}${goto("Кількість постів", `${upTo(daily(s))} на день`, "quota")}</div>
+      <div class="list">${goto("Публікація", s.selection_mode === "autopilot" ? "автопілот" : "навчання", "mode")}${goto("Кількість постів", `${upTo(daily(s))} на день`, "quota")}</div>
       <div class="list">${goto("Тексти й тематика", "", "ai")}${goto("Фото", s.photo_edit_mode === "auto" ? "автоматично" : "вручну", "photos")}${goto("Ключ OpenAI", key, "key")}</div>
       <div class="list">${goto("Статистика", "", "stats")}${goto("Архів", "", "archive")}${goto("Стан системи", "", "system")}</div>`;
   }
@@ -627,8 +671,13 @@
   const pages = {
     mode: ["Публікація", () => {
       const s = state.boot.settings;
-      return `${segments([["Вручну", 'data-action="set" data-key="publish_mode" data-value="manual"', s.publish_mode !== "auto"], ["Автоматично", 'data-action="set" data-key="publish_mode" data-value="auto"', s.publish_mode === "auto"]])}
-        <p class="dim" style="margin:12px 4px 16px">${s.publish_mode === "auto" ? "Готові пости самі стають у чергу й виходять із вибраним інтервалом." : "Кожен пост чекає на твоє рішення."}</p>
+      const a = s.accuracy;
+      const learned = a.total ? `Вгадую твій вибір: ${a.approved} з ${a.total} останніх перших пропозицій. Рішень усього: ${a.decisions}.` : "Рішень ще немає: бери або відхиляй пропозиції, і я вчитимусь.";
+      const autopilot = s.selection_mode === "autopilot";
+      const after = autopilot ? "" : `<h3>Схвалений і переписаний пост</h3>${segments([["Чекає на мене", 'data-action="set" data-key="publish_mode" data-value="manual"', s.publish_mode !== "auto"], ["Сам у чергу", 'data-action="set" data-key="publish_mode" data-value="auto"', s.publish_mode === "auto"]])}`;
+      return `${segments([["Навчання", 'data-action="set" data-key="selection_mode" data-value="approve"', !autopilot], ["Автопілот", 'data-action="set" data-key="selection_mode" data-value="autopilot"', autopilot]])}
+        <p class="dim" style="margin:12px 4px 4px">${autopilot ? "Я сам вибираю найцікавішу новину, переписую й ставлю в чергу." : "Коли звільняється місце в розкладі, я пропоную найцікавішу новину без AI. Переписую лише ту, яку ти береш."}</p>
+        <p class="dim" style="margin:0 4px 16px">${esc(learned)}</p>${after}
         <div class="list">${toggle("Брати новини без фото", "Інакше такі новини з Telegram пропускаються", "require_media", !s.require_media)}</div>`;
     }],
     quota: ["Кількість постів", () => {
@@ -741,6 +790,15 @@
       return save(Object.fromEntries(Object.entries(preset.quotas).flatMap(([key, n]) => [[`quota_${key}`, n], [`quota_delay_${key}`, preset.delay]])));
     },
     "enable-web": () => save({ web_sources_enabled: true }, "Новини з сайтів увімкнено"),
+    async "offer-now"(el) {
+      const result = await act(el, () => api("curation/offer", "POST"));
+      if (!result) return;
+      const texts = { offered: "Ось найцікавіша новина", waiting: "Пропозиція вже чекає на тебе", published: "Автопілот узяв найкращу новину", empty: "Поки нічого не зібрано", no_channel: "Спершу додай канал" };
+      toast(texts[result.result] || "Зараз нічого запропонувати", { bad: ["empty", "no_channel"].includes(result.result) });
+      await show("posts");
+      const next = (state.lists.proposed || [])[0];
+      if (next) openViewer(next.id, "proposed");
+    },
     prompt(el) {
       const { key, title, hint } = el.dataset;
       const value = state.boot.settings[key] || "";

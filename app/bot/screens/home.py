@@ -70,7 +70,10 @@ class HomeScreens(Screens):
             lines.append(f"{mark} <b>{name}</b>" if step is current else f"{mark} {name}")
         hint = current.hint
         if current.key == "first_post" and not overview.ready:
-            hint = "Усе налаштовано. Щойно бот знайде новину, вона прийде сюди карткою. Вночі (00:00–06:00) збору немає."
+            hint = (
+                f"Усе налаштовано, зібрано новин: {overview.candidates}. Коли звільниться місце в розкладі, я запропоную "
+                "найцікавішу. Ти вирішуєш, чи її брати, і лише тоді AI її перепише."
+            )
         title = ui.title("🧭 Перший запуск", f"крок {overview.steps_done + 1} з {len(overview.steps)}")
         return f"{title}\n\n" + "\n".join(lines) + f"\n\n{ui.esc(hint)}"
 
@@ -81,7 +84,7 @@ class HomeScreens(Screens):
             "sources": [[kb.main("🌐 Увімкнути новини з сайтів", "webon")], [kb.button("📲 Telegram-канал як джерело", "chsa")]],
             "first_post": [[kb.main(f"📰 Переглянути пости ({overview.ready})", "q")]]
             if overview.ready
-            else [[kb.button("🔄 Оновити", "m")]],
+            else [[kb.main("🧪 Запропонувати новину зараз", "cnow")], [kb.button("🔄 Оновити", "m")]],
         }[current.key]
         rows.append([kb.button("📡 Канали", "ch"), kb.button("⚙️ Налаштування", "set")])
         rows.append([kb.button("❓ Як це працює", "help")])
@@ -89,12 +92,15 @@ class HomeScreens(Screens):
 
     # ---- everyday --------------------------------------------------------------------------------
     def _summary(self, o: Overview) -> str:
-        lines = [f"📰 <b>{ui.posts(o.ready)}</b> чекає на тебе" if o.ready else "📭 Нових постів поки немає"]
+        lines = [f"📰 <b>{ui.posts(o.ready)}</b> чекає на тебе" if o.ready else "📭 Готових постів поки немає"]
+        if o.proposed:
+            lines.insert(0, "🧪 <b>Пропозиція чекає на твоє рішення</b>")
+        lines.append(f"📥 Зібрано новин за 8 год: {o.candidates}")
         if o.scheduled:
             lines.append(f"🗓 У плані: {o.scheduled}" + (f", найближчий {ui.esc(self._when(o.next_at))}" if o.next_at else ""))
         if o.failed:
             lines.append(f"⚠️ Не вдалося опублікувати: {o.failed}")
-        mode = "автоматично, через чергу" if o.auto else "вручну"
+        mode = "🤖 автопілот" if o.autopilot else ("автоматично, через чергу" if o.auto else "вручну")
         lines += ["", f"🚦 Публікація: {mode} → {ui.esc(o.target or '—')}", f"📡 Збір: {self._collection(o)}"]
         return f"{ui.brand(self.s.settings.brand_name)}\n\n" + "\n".join(lines)
 
@@ -122,7 +128,10 @@ class HomeScreens(Screens):
         return f"{prefix} о {local:%H:%M}"
 
     def _summary_rows(self, o: Overview) -> kb.Rows:
-        rows: kb.Rows = [[kb.main(f"📰 Переглянути пости ({o.ready})", "q")]] if o.ready else []
+        rows: kb.Rows = [[kb.main("🧪 Переглянути пропозицію", "q")]] if o.proposed else []
+        rows += [[kb.main(f"📰 Переглянути пости ({o.ready})", "q")]] if o.ready else []
+        if not o.proposed:
+            rows.append([kb.button("🧪 Запропонувати новину зараз", "cnow")])
         if o.failed:
             rows.append([kb.danger(f"⚠️ Помилки публікації ({o.failed})", "q:f")])
         rows += [

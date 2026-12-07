@@ -405,7 +405,7 @@ def test_configuration_error_never_prints_secrets(monkeypatch, tmp_path):
 
 
 async def test_reader_restarts_after_a_lost_connection(repos, monkeypatch):
-    workspace, _, feedback = repos
+    workspace, _, _ = repos
 
     class Client:
         async def connect(self): ...
@@ -424,12 +424,12 @@ async def test_reader_restarts_after_a_lost_connection(repos, monkeypatch):
 
     settings = make_settings(telegram_session="s", telegram_api_id=1, telegram_api_hash="h")
     health = HealthRegistry()
-    reader = TelegramReader(settings, workspace, feedback, None, None, None, health, None)
+    reader = TelegramReader(settings, workspace, None, None, health, None)
     monkeypatch.setattr(reader, "_build", Client)
 
     async def nothing(*args, **kwargs): ...
 
-    for name in ("sync_sources", "_sync_loop", "_replacement_loop", "backfill"):
+    for name in ("sync_sources", "_sync_loop", "backfill"):
         monkeypatch.setattr(reader, name, nothing)
     with pytest.raises(ConnectionError):
         await reader.run()

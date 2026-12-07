@@ -31,11 +31,11 @@ async def test_summary_counts_what_came_in_and_why_it_stopped(caplog):
     for _ in range(15):
         r.record("lateral_box1ng", "ai_error", NO_CREDITS)
     r.record("lateral_box1ng", "seen")
-    r.record("web:bbc_sport", "ready")
-    r.record("web:espn", "quota", "cooldown")
+    r.record("web:bbc_sport", "candidate")
+    r.record("web:espn", "rewritten")
     with caplog.at_level(logging.INFO):
         line = await r.flush()
-    assert line == "telegram 16 (ai_error 15, seen 1); web 2 (ready 1, quota 1); AI errors: no OpenAI credits 15"
+    assert line == "telegram 16 (ai_error 15, seen 1); web 2 (candidate 1, rewritten 1); AI errors: no OpenAI credits 15"
     assert "Collection in the last 15 min: " + line in caplog.text
     assert r.health.get("collection")["detail"] == line
     assert sent == [NO_CREDITS_NOTICE]
@@ -59,36 +59,26 @@ async def test_other_ai_errors_do_not_alarm_the_owner():
     assert sent == []
 
 
-async def test_pipeline_reports_every_outcome(repos, monkeypatch):
+async def test_pipeline_reports_every_outcome(repos):
     from app.core.config import Settings
     from app.services.pipeline import Candidate, Pipeline
-    from app.services.policy import QuotaDecision, QuotaPolicy
 
     workspace, posts, _ = repos
     settings = Settings(_env_file=None, telegram_bot_token="1:x", admin_user_id=1001)
-    quotas = QuotaPolicy(posts, settings.tz)
-
-    async def over_the_limit(*args, **kwargs):
-        return QuotaDecision(False, "day", reason="quota")
 
     class Broken:
         async def rewrite(self, *args, **kwargs):
             raise RuntimeError(NO_CREDITS)
 
     r, _ = report()
-    pipeline = Pipeline(settings, posts, workspace, quotas, Broken(), None, SimpleNamespace(), r)
-
-    async def allowed(*args, **kwargs):
-        return QuotaDecision(True, "day")
-
-    monkeypatch.setattr(quotas, "check", allowed)
+    pipeline = Pipeline(settings, posts, workspace, Broken(), r)
     await workspace.set_setting(1001, "require_media", False)
     text = "Клуб офіційно оголосив про підписання нового захисника на п'ять років"
-    assert (await pipeline.process(Candidate("chan", 1, text), 1001)).status == "ai_error"
-    assert (await pipeline.process(Candidate("chan", 1, text), 1001)).status == "seen"
-    monkeypatch.setattr(quotas, "check", over_the_limit)
-    assert (await pipeline.process(Candidate("web:bbc", 2, "інший текст новини достатньої довжини"), 1001)).status == "quota"
-    assert r.summary() == "telegram 2 (ai_error 1, seen 1); web 1 (quota 1); AI errors: no OpenAI credits 1"
+    post_id = (await pipeline.collect(Candidate("chan", 1, text), 1001)).post_id
+    assert (await pipeline.collect(Candidate("chan", 1, text), 1001)).status == "seen"
+    assert (await pipeline.collect(Candidate("web:bbc", 2, "інший текст новини достатньої довжини"), 1001)).status == "candidate"
+    assert (await pipeline.develop(1001, post_id, approved=True)).status == "ai_error"
+    assert r.summary() == "telegram 3 (candidate 1, ai_error 1, seen 1); web 1 (candidate 1); AI errors: no OpenAI credits 1"
 
 
 async def test_site_collection_says_when_it_is_off_everywhere(repos, caplog):

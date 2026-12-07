@@ -27,11 +27,9 @@ from app.core.config import Settings
 from app.core.health import ERROR, ONLINE, WARNING, HealthRegistry
 from app.core.text import entities_to_html
 from app.core.timeutil import utc_now
-from app.db import FeedbackRepo, WorkspaceRepo
-from app.db.posts import READY
+from app.db import WorkspaceRepo
 from app.services.emoji import EmojiService
 from app.services.pipeline import Candidate, MediaItem, Pipeline
-from app.services.policy import QuotaPolicy, current_period
 from app.services.telegram_proxy import ensure_proxy
 
 log = logging.getLogger(__name__)
@@ -73,7 +71,9 @@ def build_candidate(source: str, messages: list) -> Candidate:
         kind = _media_kind(message)
         if kind:
             media.append(MediaItem(kind=kind, source_message_id=message.id, loader=lambda m=message: _download(m)))
-    return Candidate(source=source, message_id=messages[0].id, text_html=text_html, media=media)
+    return Candidate(
+        source=source, message_id=messages[0].id, text_html=text_html, media=media, source_ref={"message_ids": [m.id for m in messages]}
+    )
 
 
 async def _download(message) -> bytes:
@@ -96,19 +96,15 @@ class TelegramReader:
         self,
         settings: Settings,
         workspace: WorkspaceRepo,
-        feedback: FeedbackRepo,
         pipeline: Pipeline,
         emoji: EmojiService,
-        quotas: QuotaPolicy,
         health: HealthRegistry,
         notify_owner,
     ) -> None:
         self.settings = settings
         self.workspace = workspace
-        self.feedback = feedback
         self.pipeline = pipeline
         self.emoji = emoji
-        self.quotas = quotas
         self.health = health
         self.notify_owner = notify_owner
         self.client: TelegramClient | None = None
@@ -118,7 +114,6 @@ class TelegramReader:
         self._chat_to_source: dict[int, str] = {}
         self._subscribers: dict[str, list[int]] = {}
         self.sync_requested = asyncio.Event()
-        self.replacements_requested = asyncio.Event()
 
     @property
     def configured(self) -> bool:
@@ -170,7 +165,6 @@ class TelegramReader:
 
         workers = [
             asyncio.create_task(self._sync_loop(), name="reader-sync"),
-            asyncio.create_task(self._replacement_loop(), name="reader-replacements"),
             asyncio.create_task(self.backfill(), name="reader-backfill"),
         ]
         try:
@@ -292,7 +286,24 @@ class TelegramReader:
                     log.debug("Emoji learning failed", exc_info=True)
         candidate = build_candidate(source, messages)
         subscribers = self._subscribers.get(source, [])
-        await asyncio.gather(*(self.pipeline.process(candidate, uid) for uid in subscribers))
+        await asyncio.gather(*(self.pipeline.collect(candidate, uid) for uid in subscribers))
+
+    async def fetch_media(self, source: str, message_ids: list[int]) -> list:
+        """Media of an already collected news, downloaded again when it is offered or approved."""
+        if not self.online:
+            return []
+        chat_id = next((chat for chat, name in self._chat_to_source.items() if name == source), None)
+        if chat_id is None:
+            return []
+        ids = sorted(set(int(i) for i in message_ids))
+        if len(ids) == 1:
+            ids = list(range(ids[0], ids[0] + 10))  # an album's other messages follow its first one
+        messages = sorted((m for m in await self.client.get_messages(chat_id, ids=ids) if m), key=lambda m: m.id)
+        if not messages:
+            return []
+        first = messages[0]
+        group = [m for m in messages if first.grouped_id and m.grouped_id == first.grouped_id] or [first]
+        return build_candidate(source, group).media
 
     async def backfill(self, minutes: int = 90, per_source: int = 3) -> None:
         """After a restart, pick up fresh posts published while the reader was offline."""
@@ -302,7 +313,7 @@ class TelegramReader:
             try:
                 messages = [m for m in await self.client.get_messages(chat_id, limit=per_source * 3) if m.date and m.date >= cutoff]
                 for candidate in self._group(source, messages)[:per_source]:
-                    await asyncio.gather(*(self.pipeline.process(candidate, uid) for uid in self._subscribers.get(source, [])))
+                    await asyncio.gather(*(self.pipeline.collect(candidate, uid) for uid in self._subscribers.get(source, [])))
                 await asyncio.sleep(0.3)
             except FloodWaitError as exc:
                 log.warning("Backfill FloodWait %ss; stopping backfill", exc.seconds)
@@ -314,42 +325,3 @@ class TelegramReader:
         ordered = sorted(messages, key=lambda m: (m.grouped_id or m.id, m.id))
         groups = [list(items) for _, items in groupby(ordered, key=lambda m: m.grouped_id or m.id)]
         return [build_candidate(source, group) for group in sorted(groups, key=lambda g: g[0].date, reverse=True)]
-
-    # ---- replacements after editorial rejection -------------------------------------------------------
-    async def _replacement_loop(self) -> None:
-        while True:
-            try:
-                await asyncio.wait_for(self.replacements_requested.wait(), timeout=600)
-            except TimeoutError:
-                pass
-            self.replacements_requested.clear()
-            try:
-                for request in await self.feedback.pending_replacements():
-                    await self._fulfil(request)
-            except Exception:
-                log.exception("Replacement processing failed")
-
-    async def _fulfil(self, request: dict) -> None:
-        uid = int(request["user_id"])
-        if current_period(self.settings.tz) != request["period_key"]:
-            await self.feedback.finish_replacement(request["id"], "expired")
-            return
-        ws = await self.workspace.settings(uid)
-        if not (await self.quotas.check(uid, ws, check_cooldown=False)).allowed:
-            await self.feedback.finish_replacement(request["id"], "fulfilled")
-            return
-        cutoff = utc_now() - timedelta(hours=18)
-        for chat_id, source in list(self._chat_to_source.items()):
-            if uid not in self._subscribers.get(source, []):
-                continue
-            try:
-                messages = [m for m in await self.client.get_messages(chat_id, limit=12) if m.date and m.date >= cutoff]
-            except FloodWaitError as exc:
-                log.warning("Replacement scan FloodWait %ss", exc.seconds)
-                return
-            for candidate in self._group(source, messages):
-                outcome = await self.pipeline.process(candidate, uid, bypass_cooldown=True)
-                if outcome.status == READY:
-                    await self.feedback.finish_replacement(request["id"], "fulfilled")
-                    return
-            await asyncio.sleep(0.2)
