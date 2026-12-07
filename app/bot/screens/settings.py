@@ -10,6 +10,7 @@ from app.bot.turn import Handler, Screens, Turn
 from app.db.workspace import PERIODS, PRESETS, matching_preset
 from app.services import imaging
 from app.services.actions import ActionError
+from app.services.premium_emoji import pack_name
 
 MAX_IMAGE = 8 * 1024 * 1024
 PROMPTS = {
@@ -53,6 +54,12 @@ class SettingsScreens(Screens):
             "ai": self.ai,
             "pmt": self.prompt_ask,
             "pmt0": self.prompt_clear,
+            "pe": self.premium_emoji,
+            "peb": self.premium_emoji_block_used,
+            "pex": self.premium_emoji_remove,
+            "peu": self.premium_emoji_unblock,
+            "pea": self.premium_emoji_add_ask,
+            "pebl": self.premium_emoji_block_ask,
             "pho": self.photos,
             "logo": self.logo_ask,
             "logox": self.logo_delete_ask,
@@ -68,7 +75,14 @@ class SettingsScreens(Screens):
             "keyx": self.key_delete_ask,
             "keyxok": self.key_delete,
         }
-        self.answers = {"prompt": self.prompt, "api_key": self.key_save, "logo": self.image_expected, "template": self.image_expected}
+        self.answers = {
+            "prompt": self.prompt,
+            "api_key": self.key_save,
+            "logo": self.image_expected,
+            "template": self.image_expected,
+            "emoji_pack": self.premium_emoji_add,
+            "emoji_block": self.premium_emoji_block,
+        }
         self.images = {"logo": self.logo_save, "template": self.template_save}
 
     # ---- hub -----------------------------------------------------------------------------------
@@ -212,6 +226,7 @@ class SettingsScreens(Screens):
         rows = [
             [kb.button("✏️ Про що канал", "pmt:topic")],
             [kb.button("✏️ Як писати", "pmt:text"), kb.button("✏️ Emoji", "pmt:emoji")],
+            [kb.button("✨ Набори преміум-емодзі", "pe")] if self.s.settings.is_owner(turn.uid) else [],
             kb.back("set"),
         ]
         await turn.show(text, rows)
@@ -221,10 +236,101 @@ class SettingsScreens(Screens):
         if not premium.configured:
             return "<b>✨ Premium emoji:</b> підключи Premium-акаунт, і кожен emoji в пості стане Premium."
         account = f"@{ui.esc(getattr(premium, 'username', '') or '')}" if premium.online else "Premium-акаунт"
-        return (
-            f"<b>✨ Premium emoji:</b> кожен emoji в пості стає Premium через {account}. "
-            "Перевага — наборам emoji, доданим на цей акаунт, тож свій стиль задаєш ними."
+        return f"<b>✨ Premium emoji:</b> кожен emoji в пості стає Premium через {account}."
+
+    # ---- Premium emoji packs ---------------------------------------------------------------------------
+    def _owner(self, turn: Turn) -> None:
+        if not self.s.settings.is_owner(turn.uid):
+            raise ActionError("Набори emoji змінює лише власник бота")
+
+    async def premium_emoji(self, turn: Turn) -> None:
+        self._owner(turn)
+        catalog = self.s.premium_emoji
+        own, blocked, used = await catalog.owner_packs(), await catalog.blocked_packs(), await catalog.used_packs()
+        closed = {name.casefold() for name in blocked}
+
+        def pack(short: str, title: str = "") -> str:
+            name = ui.esc(title or short)
+            return f'<a href="https://t.me/addemoji/{ui.esc(short)}">{name}</a>' if short else name
+
+        lines = [
+            ui.title("✨ Premium emoji"),
+            "",
+            self._premium_emoji_note(),
+            "Звідки беру: твої набори, потім офіційні набори Telegram, потім підказки Telegram. "
+            "Рекламні набори (ставки, казино, бонуси) не беру ніколи.",
+            "",
+            "<b>Твої набори</b>",
+            *([f"• {pack(name)}" for name in own] or [ui.hint("немає")]),
+            "",
+            "<b>Заблоковані</b>",
+            *([f"• {pack(name)}" for name in blocked] or [ui.hint("немає")]),
+        ]
+        recent = [row for row in used if row.get("short", "").casefold() not in closed][:4]
+        if recent:
+            lines += ["", "<b>Звідки emoji в останніх постах</b>"]
+            lines += [f"• {pack(row.get('short', ''), row.get('title', ''))} · {int(row.get('count') or 0)}" for row in recent]
+        rows: kb.Rows = [
+            [kb.danger(f"🚫 {ui.short(row.get('title') or row['short'], 28)}", f"peb:{row['id']}")] for row in recent if row.get("short")
+        ]
+        rows += [[kb.button(f"✖ Прибрати {ui.short(name, 24)}", f"pex:{index}")] for index, name in enumerate(own[:3])]
+        rows += [[kb.button(f"↩️ Дозволити {ui.short(name, 24)}", f"peu:{index}")] for index, name in enumerate(blocked[:3])]
+        rows += [[kb.button("➕ Додати набір", "pea"), kb.button("🚫 Заблокувати набір", "pebl")], kb.back("ai")]
+        await turn.show("\n".join(lines), rows)
+
+    async def premium_emoji_block_used(self, turn: Turn) -> None:
+        self._owner(turn)
+        wanted = turn.arg()
+        row = next((row for row in await self.s.premium_emoji.used_packs() if str(row["id"]) == wanted and row.get("short")), None)
+        if row is None:
+            raise ActionError("Кнопка застаріла")
+        await self.s.premium_emoji.block(row["short"])
+        await turn.toast(f"Більше не беру emoji з «{ui.short(row.get('title') or row['short'], 40)}»")
+        await self.premium_emoji(turn)
+
+    async def _pick(self, turn: Turn, items: list[str]) -> str:
+        index = turn.number()
+        if not 0 <= index < len(items):
+            raise ActionError("Кнопка застаріла")
+        return items[index]
+
+    async def premium_emoji_remove(self, turn: Turn) -> None:
+        self._owner(turn)
+        await self.s.premium_emoji.remove_pack(await self._pick(turn, await self.s.premium_emoji.owner_packs()))
+        await turn.toast("Набір прибрано")
+        await self.premium_emoji(turn)
+
+    async def premium_emoji_unblock(self, turn: Turn) -> None:
+        self._owner(turn)
+        await self.s.premium_emoji.unblock(await self._pick(turn, await self.s.premium_emoji.blocked_packs()))
+        await turn.toast("Набір знову дозволено")
+        await self.premium_emoji(turn)
+
+    async def premium_emoji_add_ask(self, turn: Turn) -> None:
+        self._owner(turn)
+        text = (
+            f"{ui.title('➕ Набір emoji')}\n\nНадішли посилання на набір: <code>t.me/addemoji/…</code>\n"
+            "Його emoji я ставитиму першими. Перевірити набір можна, відкривши посилання в Telegram."
         )
+        await turn.ask("emoji_pack", text, back="pe")
+
+    async def premium_emoji_block_ask(self, turn: Turn) -> None:
+        self._owner(turn)
+        text = f"{ui.title('🚫 Заблокувати набір')}\n\nНадішли посилання на набір: <code>t.me/addemoji/…</code>"
+        await turn.ask("emoji_block", text, back="pe")
+
+    async def premium_emoji_add(self, turn: Turn) -> None:
+        self._owner(turn)
+        pack, usable = await self.s.premium_emoji.add_pack(turn.text)
+        await turn.accept(f"Додано «{ui.short(pack.title or pack.short_name, 40)}»: {usable} emoji")
+        await self.premium_emoji(turn)
+
+    async def premium_emoji_block(self, turn: Turn) -> None:
+        self._owner(turn)
+        name = pack_name(turn.text)
+        await self.s.premium_emoji.block(name)
+        await turn.accept(f"Заблоковано {name}")
+        await self.premium_emoji(turn)
 
     def _prompt(self, turn: Turn) -> tuple[str, str, str, str, str]:
         kind = turn.arg()

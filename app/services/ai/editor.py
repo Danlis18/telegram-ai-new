@@ -8,13 +8,16 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from app.core.config import Settings
 from app.core.text import custom_emoji_ids, plain, restrict_custom_emoji, safe_html
 from app.db import FeedbackRepo, WorkspaceRepo
 from app.services.ai.client import OpenAIRouter
-from app.services.emoji import PremiumEmoji
 from app.services.policy import sanitize_source, strip_timezone_labels
+
+if TYPE_CHECKING:  # imported for hints only: the sender imports the editor
+    from app.services.premium_emoji import PremiumEmoji
 
 log = logging.getLogger(__name__)
 
