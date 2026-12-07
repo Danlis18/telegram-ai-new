@@ -28,6 +28,8 @@ from app.services.ai.client import OpenAIRouter
 from app.services.ai.editor import AIEditor
 from app.services.ai.images import AIImages
 from app.services.channel_access import ChannelAccess
+from app.services.collection_report import CollectionReport
+from app.services.curator import Curator
 from app.services.emoji import EmojiService
 from app.services.overview import OverviewService
 from app.services.pipeline import Pipeline
@@ -72,14 +74,12 @@ class Services:
     web: WebDiscovery
     fixtures: DailyFixtures
     overview: OverviewService
+    report: CollectionReport
+    curator: Curator
     bot_username: str = ""  # known after the bot has started
 
     def sources_changed(self) -> None:
         self.reader.sync_requested.set()
-
-    async def notify_owner(self, text: str) -> None:
-        if self.settings.admin_user_id:
-            await self.cards.notify(self.settings.admin_user_id, text)
 
 
 async def build_services(settings: Settings) -> Services:
@@ -116,7 +116,13 @@ async def build_services(settings: Settings) -> Services:
     publishing = PublishingService(settings, posts, workspace, BotSender(bot), premium)
     cards = CardService(settings, bot, posts, workspace, feedback)
     actions = PostActions(settings, posts, workspace, feedback, editor, images, publishing, cards, media)
-    pipeline = Pipeline(settings, posts, workspace, quotas, editor, cards, actions)
+
+    async def tell_owner(text: str) -> None:
+        if settings.admin_user_id:
+            await cards.notify(settings.admin_user_id, text)
+
+    report = CollectionReport(health, tell_owner)
+    pipeline = Pipeline(settings, posts, workspace, editor, report)
 
     services = Services(
         settings=settings,
@@ -142,16 +148,21 @@ async def build_services(settings: Settings) -> Services:
         channel_access=ChannelAccess(settings, bot),
         actions=actions,
         pipeline=pipeline,
+        report=report,
+        curator=None,  # type: ignore[arg-type]
         reader=None,
         web=None,
         fixtures=None,
         overview=None,  # type: ignore[arg-type]
     )
-    services.reader = TelegramReader(settings, workspace, feedback, pipeline, emoji, quotas, health, services.notify_owner)
+    services.reader = TelegramReader(settings, workspace, pipeline, emoji, health, tell_owner)
     services.web = WebDiscovery(settings, workspace, posts, pipeline, images, health)
     services.fixtures = DailyFixtures(settings, workspace, feedback, publishing, emoji, health)
     services.overview = OverviewService(workspace, posts, ai, services.reader)
-    actions.replacement_requested = services.reader.replacements_requested.set
+    services.curator = Curator(
+        settings, posts, workspace, feedback, quotas, pipeline, actions, cards, services.reader, services.web, health
+    )
+    actions.after_reject = services.curator.wake
 
     if settings.admin_user_id and settings.target_channel and not await workspace.default_target(settings.admin_user_id):
         try:
@@ -211,6 +222,8 @@ async def run() -> None:
         health.spawn("web_discovery", services.web.run, detail="RSS discovery")
         health.spawn("daily_fixtures", services.fixtures.run, detail="daily top fixtures")
         health.spawn("chat_cleanup", lambda: _cleanup_loop(services), detail="bot chat cleanup")
+        health.spawn("collection_report", services.report.run, detail="collection summary every 15 min")
+        health.spawn("curator", services.curator.run, detail="offers the best news when a slot opens")
         if services.persistent:
             health.spawn("backup", lambda: _backup_loop(services), detail="rolling SQLite snapshot")
         health.mark("runtime", ONLINE, "started")

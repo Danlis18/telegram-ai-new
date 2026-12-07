@@ -13,10 +13,14 @@ from app.db.database import Database
 # Lifecycle
 RECEIVED, READY, SCHEDULED, PUBLISHING, PUBLISHED, FAILED = "received", "ready", "scheduled", "publishing", "published", "failed"
 REJECTED, SKIPPED, AI_ERROR, RAW, ADVERTISING, DUPLICATE = "rejected", "skipped", "ai_error", "raw", "advertising", "duplicate"
+# Curation: collected without AI -> offered to a person -> approved (RECEIVED, then READY) or declined.
+CANDIDATE, PROPOSED, DECLINED = "candidate", "proposed", "declined"
 
 ACTIVE_STATUSES = (READY, SCHEDULED, PUBLISHING, PUBLISHED)  # count towards quotas
 PUBLISHABLE_STATUSES = (READY, SCHEDULED, FAILED)
-ARCHIVE_STATUSES = (PUBLISHED, SKIPPED, REJECTED, AI_ERROR, RAW, ADVERTISING, DUPLICATE)
+ARCHIVE_STATUSES = (PUBLISHED, SKIPPED, REJECTED, DECLINED, AI_ERROR, RAW, ADVERTISING, DUPLICATE)
+# Posts count towards the period in which they were chosen, not in which they arrived.
+_CHOSEN_AT = "COALESCE(selected_at, created_at)"
 
 _UPDATABLE = {
     "rewritten_text",
@@ -31,6 +35,7 @@ _UPDATABLE = {
     "published_target",
     "published_message_ids",
     "dedupe_key",
+    "selected_at",
 }
 
 
@@ -57,13 +62,17 @@ class PostsRepo:
         status: str,
         dedupe_key: str | None = None,
         origin_url: str | None = None,
+        source_ref: dict | None = None,
     ) -> int | None:
-        """Insert a candidate. Returns ``None`` when the same text already exists (race-safe)."""
+        """Insert a candidate. Returns ``None`` when the same text already exists (race-safe).
+
+        ``source_ref`` keeps what is needed to fetch the media or picture later, after approval.
+        """
         rowid, rowcount = await self.db.execute(
             """INSERT OR IGNORE INTO news
                (fingerprint, user_id, source, source_message_id, original_text, rewritten_text, score, status,
-                dedupe_key, origin_url, updated_at)
-               VALUES (?,?,?,?,?,'',0,?,?,?,?)""",
+                dedupe_key, origin_url, source_ref, updated_at)
+               VALUES (?,?,?,?,?,'',0,?,?,?,?,?)""",
             (
                 fingerprint(original_text, user_id),
                 int(user_id),
@@ -73,10 +82,34 @@ class PostsRepo:
                 status,
                 dedupe_key,
                 origin_url,
+                json.dumps(source_ref) if source_ref else None,
                 db_now(),
             ),
         )
         return int(rowid) if rowcount and rowid else None
+
+    async def mention(self, user_id: int, post_id: int) -> None:
+        """Another source told the same story: a sign that it matters."""
+        await self.db.execute("UPDATE news SET mentions=mentions+1 WHERE id=? AND user_id=?", (int(post_id), int(user_id)))
+
+    async def candidates(self, user_id: int, since: datetime, limit: int = 300) -> list[dict]:
+        return await self.db.fetchall(
+            "SELECT * FROM news WHERE user_id=? AND status='candidate' AND created_at>=? ORDER BY id DESC LIMIT ?",
+            (int(user_id), to_db(since), int(limit)),
+        )
+
+    async def proposal(self, user_id: int) -> dict | None:
+        """The news offered to the person and still waiting for an answer."""
+        return await self.db.fetchone("SELECT * FROM news WHERE user_id=? AND status='proposed' ORDER BY id DESC LIMIT 1", (int(user_id),))
+
+    async def count_candidates(self, user_id: int, since: datetime) -> int:
+        return int(
+            await self.db.fetchval(
+                "SELECT COUNT(*) FROM news WHERE user_id=? AND status='candidate' AND created_at>=?",
+                (int(user_id), to_db(since)),
+                default=0,
+            )
+        )
 
     async def has_origin(self, user_id: int, urls: list[str]) -> bool:
         if not urls:
@@ -120,7 +153,7 @@ class PostsRepo:
             params.append(source_prefix + "%")
         return int(
             await self.db.fetchval(
-                f"SELECT COUNT(*) FROM news WHERE user_id=? AND created_at>=? AND created_at<? AND status IN ({placeholders}){extra}",
+                f"SELECT COUNT(*) FROM news WHERE user_id=? AND {_CHOSEN_AT}>=? AND {_CHOSEN_AT}<? AND status IN ({placeholders}){extra}",
                 params,
                 default=0,
             )
@@ -129,7 +162,7 @@ class PostsRepo:
     async def last_active_between(self, user_id: int, start: datetime, end: datetime) -> str | None:
         placeholders = ",".join("?" for _ in ACTIVE_STATUSES)
         return await self.db.fetchval(
-            f"""SELECT MAX(created_at) FROM news WHERE user_id=? AND created_at>=? AND created_at<?
+            f"""SELECT MAX({_CHOSEN_AT}) FROM news WHERE user_id=? AND {_CHOSEN_AT}>=? AND {_CHOSEN_AT}<?
                 AND status IN ({placeholders})""",
             (int(user_id), to_db(start), to_db(end), *ACTIVE_STATUSES),
         )
@@ -267,6 +300,13 @@ class PostsRepo:
                    kind=excluded.kind, media_message_ids=excluded.media_message_ids""",
             (int(post_id), int(chat_id), int(message_id), kind, json.dumps(media_message_ids or [])),
         )
+
+    async def set_ref(self, post_id: int, ref: dict) -> None:
+        await self.db.execute("UPDATE news SET source_ref=? WHERE id=?", (json.dumps(ref), int(post_id)))
+
+    async def source_ref(self, post_id: int) -> dict:
+        value = await self.db.fetchval("SELECT source_ref FROM news WHERE id=?", (int(post_id),))
+        return json.loads(value) if value else {}
 
     async def card(self, post_id: int) -> dict | None:
         row = await self.db.fetchone("SELECT * FROM post_cards WHERE news_id=?", (int(post_id),))

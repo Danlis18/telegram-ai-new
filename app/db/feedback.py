@@ -47,7 +47,29 @@ class FeedbackRepo:
     async def corrections_count(self, user_id: int) -> int:
         return int(await self.db.fetchval("SELECT COUNT(*) FROM editorial_feedback WHERE user_id=?", (int(user_id),), default=0))
 
-    # ---- rejections + replacements ---------------------------------------------------------
+    # ---- choices among raw news (they teach the ranking, no AI involved) --------------------------
+    async def add_selection(self, user_id: int, post: dict, decision: str, reason: str = "", *, first_offer: bool) -> None:
+        await self.db.execute(
+            """INSERT INTO selection_feedback(user_id, news_id, source, tokens, decision, reason, first_offer)
+               VALUES (?,?,?,?,?,?,?)""",
+            (
+                int(user_id),
+                post.get("id"),
+                str(post.get("source") or ""),
+                post.get("dedupe_key") or "",
+                decision,
+                reason.strip()[:300],
+                int(first_offer),
+            ),
+        )
+
+    async def selections(self, user_id: int, limit: int = 400) -> list[dict]:
+        return await self.db.fetchall(
+            "SELECT source, tokens, decision, reason, first_offer FROM selection_feedback WHERE user_id=? ORDER BY id DESC LIMIT ?",
+            (int(user_id), int(limit)),
+        )
+
+    # ---- rejections ------------------------------------------------------------------------------
     async def add_rejection(self, user_id: int, post: dict, reason: str) -> None:
         await self.db.execute(
             """INSERT INTO rejection_feedback(user_id, news_id, source, original_text, rewritten_text, reason)
@@ -67,19 +89,6 @@ class FeedbackRepo:
             "SELECT source, original_text, rewritten_text, reason FROM rejection_feedback WHERE user_id=? ORDER BY id DESC LIMIT ?",
             (int(user_id), int(limit)),
         )
-
-    async def request_replacement(self, user_id: int, post_id: int, period_key: str) -> int:
-        rowid, _ = await self.db.execute(
-            "INSERT INTO replacement_requests(user_id, rejected_news_id, period_key, status) VALUES (?,?,?,'pending')",
-            (int(user_id), int(post_id), period_key),
-        )
-        return int(rowid)
-
-    async def pending_replacements(self, limit: int = 20) -> list[dict]:
-        return await self.db.fetchall("SELECT * FROM replacement_requests WHERE status='pending' ORDER BY id LIMIT ?", (int(limit),))
-
-    async def finish_replacement(self, request_id: int, status: str) -> None:
-        await self.db.execute("UPDATE replacement_requests SET status=?, fulfilled_at=? WHERE id=?", (status, db_now(), int(request_id)))
 
     # ---- usage counters -------------------------------------------------------------------------
     async def bump(self, user_id: int, key: str, amount: int = 1) -> None:
@@ -187,7 +196,7 @@ class FeedbackRepo:
         )
         cards = await self.db.fetchall(
             """SELECT p.chat_id, p.message_id, p.media_message_ids FROM post_cards p JOIN news n ON n.id=p.news_id
-               WHERE n.status IN ('ready','scheduled','failed')"""
+               WHERE n.status IN ('ready','scheduled','failed','proposed')"""
         )
         keep: set[tuple[int, int]] = set()
         for card in cards:

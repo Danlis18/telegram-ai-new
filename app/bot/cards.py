@@ -9,6 +9,7 @@ platform stores, so no separate storage uploads are needed.
 from __future__ import annotations
 
 import html
+import json
 import logging
 from contextlib import suppress
 from datetime import datetime
@@ -21,13 +22,14 @@ from app.core.config import Settings
 from app.core.text import plain_multiline, truncate_html_caption, utf16_len
 from app.core.timeutil import from_db
 from app.db import FeedbackRepo, PostsRepo, WorkspaceRepo
-from app.db.posts import FAILED, PUBLISHED, SCHEDULED
+from app.db.posts import FAILED, PROPOSED, PUBLISHED, SCHEDULED
 from app.services.ai.editor import normalize_post_html
 from app.services.telegram_media import file_value, input_media, sent_file_id
 
 log = logging.getLogger(__name__)
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 CAPTION_LIMIT = 1024
+OFFER_TEXT_LIMIT = 700  # a raw news is shown shortened, so the offer fits a photo caption
 
 
 class CardService:
@@ -47,10 +49,12 @@ class CardService:
         target = await self.workspace.resolve_target(user_id, source=post.get("source"), target_id=post.get("target_id"))
         status = post.get("status")
         source_label = ui.source(str(post.get("source") or ""))
+        target_label = str(target.get("title") or target["channel_ref"]) if target else "—"
+        if status == PROPOSED:
+            return self._render_offer(post, source_label, target_label)
         label = keyboards.STATUS_LABELS.get(status, str(status))
         when = {SCHEDULED: post.get("scheduled_at"), PUBLISHED: post.get("published_at")}.get(status)
         head = f"{keyboards.STATUS_ICONS.get(status, '•')} {ui.title(label, self._local(when) if when else '')}"
-        target_label = str(target.get("title") or target["channel_ref"]) if target else "—"
         lines = [
             f"{head} · оцінка AI {int(post.get('score') or 0)}%",
             f"<code>{html.escape(source_label)} → {html.escape(target_label)}</code>",
@@ -59,6 +63,29 @@ class CardService:
             lines.append(f"<blockquote>{html.escape(str(post['last_error'])[:300])}</blockquote>")
         text = "\n".join(lines) + "\n\n" + normalize_post_html(post.get("rewritten_text") or "")
         return text, keyboards.post_actions(post)
+
+    @staticmethod
+    def _render_offer(post: dict, source_label: str, target_label: str) -> tuple[str, InlineKeyboardMarkup]:
+        """A raw news offered before any AI: the person decides whether it is worth rewriting."""
+        ref = json.loads(post.get("source_ref") or "{}")
+        reasons = " · ".join(ref.get("reasons") or []) or "найкраща з того, що зібрано"
+        original = plain_multiline(post.get("original_text") or "")
+        body = html.escape(original[:OFFER_TEXT_LIMIT] + ("…" if len(original) > OFFER_TEXT_LIMIT else ""))
+        text = (
+            f"{ui.title('🧪 Пропозиція', 'рейтинг ' + str(int(ref.get('rank') or 0)))}\n"
+            f"<code>{html.escape(source_label)} → {html.escape(target_label)}</code>\n"
+            f"<i>Чому: {html.escape(reasons)}</i>\n\n{body}"
+        )
+        return text, keyboards.offer_actions(int(post["id"]))
+
+    async def offer_autopilot(self, user_id: int, approved: int, total: int) -> None:
+        text = (
+            "🤖 <b>Схоже, я вже знаю, які новини ти береш</b>\n\n"
+            f"Останні {approved} з {total} новин, які я запропонував першими, ти схвалив. "
+            "На автопілоті я сам вибиратиму новину, переписуватиму її й ставитиму в чергу публікації. "
+            "Вимкнути можна будь-коли: ⚙️ Налаштування → 🚦 Публікація."
+        )
+        await self.notify(user_id, text, keyboards.autopilot_offer())
 
     async def _track(self, chat_id: int, messages: list[Message]) -> None:
         for message in messages:

@@ -164,6 +164,31 @@ def post_more(post: dict, *, has_photo: bool, has_edited: bool, multi_target: bo
     )
 
 
+def offer_actions(post_id: int) -> InlineKeyboardMarkup:
+    """A raw news, before any AI: take it, or tell why not."""
+    return markup(
+        [
+            [main("✅ Беру — переписати", f"cpa:{post_id}")],
+            [button("⏭ Інша новина", f"cpn:{post_id}"), danger("🗑 Не те…", f"cpr:{post_id}")],
+        ]
+    )
+
+
+def offer_reasons(post_id: int) -> InlineKeyboardMarkup:
+    return markup(
+        [
+            [button("⌛ Неактуальна", f"cprr:{post_id}:stale"), button("👎 Нецікава", f"cprr:{post_id}:weak")],
+            [button("♻️ Вже було", f"cprr:{post_id}:duplicate"), button("🎯 Не та тема", f"cprr:{post_id}:topic")],
+            [button("⚠️ Ненадійне джерело", f"cprr:{post_id}:bad_source"), button("✏️ Своя причина", f"cprc:{post_id}")],
+            back(f"card:{post_id}"),
+        ]
+    )
+
+
+def autopilot_offer() -> InlineKeyboardMarkup:
+    return markup([[main("🤖 Увімкнути автопілот", "auto:on")], [button("🎓 Ще повчуся", "del")]])
+
+
 def confirm_publish(post_id: int, target_title: str) -> InlineKeyboardMarkup:
     return markup([[main(f"🚀 Так, у «{target_title[:28]}»", f"pubok:{post_id}")], back(f"card:{post_id}", "⬅️ Ні, ще не публікувати")])
 
@@ -197,8 +222,8 @@ def target_picker(post_id: int, targets: list[dict], current_id: int | None) -> 
     return markup([*rows, back(f"card:{post_id}")])
 
 
-STATUS_ICONS = {READY: "🟢", SCHEDULED: "🗓", FAILED: "⚠️", PUBLISHED: "✅", "publishing": "⏳", "skipped": "⏭", "rejected": "🗑",
+STATUS_ICONS = {"proposed": "🧪", "candidate": "📥", "declined": "⏭", READY: "🟢", SCHEDULED: "🗓", FAILED: "⚠️", PUBLISHED: "✅", "publishing": "⏳", "skipped": "⏭", "rejected": "🗑",
                 "ai_error": "⚠️", "raw": "✂️", "advertising": "💰", "duplicate": "♻️", "received": "⏳"}  # fmt: skip
-STATUS_LABELS = {READY: "Готовий", SCHEDULED: "У плані", FAILED: "Помилка", PUBLISHED: "Опубліковано", "publishing": "Публікується",
+STATUS_LABELS = {"proposed": "Пропозиція", "candidate": "Зібрано", "declined": "Не взято", READY: "Готовий", SCHEDULED: "У плані", FAILED: "Помилка", PUBLISHED: "Опубліковано", "publishing": "Публікується",
                  "skipped": "Пропущено", "rejected": "Відхилено", "ai_error": "Помилка AI", "raw": "Закороткий текст",
                  "advertising": "Реклама", "duplicate": "Повтор", "received": "Готується"}  # fmt: skip

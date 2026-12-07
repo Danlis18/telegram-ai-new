@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.core.timeutil import utc_now
 from app.runtime import build_services
 from app.services.channel_access import Channel
+from app.services.pipeline import Candidate
 
 OWNER = 1001
 
@@ -150,3 +151,28 @@ async def test_media_links_are_stable_until_the_picture_changes(client):
 
     services.media.download = download
     assert (await http.get(await link())).status_code == 200 and downloaded == ["EDITED"]
+
+
+async def test_offers_through_the_mini_app(client):
+    http, services = client
+    await services.workspace.add_target(OWNER, "@chan", "Chan")
+    await services.workspace.set_setting(OWNER, "require_media", False)
+    text = "Клуб офіційно оголосив про підписання нового захисника на п'ять років, деталі контракту й заяви тренера"
+    await services.pipeline.collect(Candidate("chan", 1, text), OWNER)
+
+    sent = []
+
+    async def send(user_id, post, uploads=None):
+        sent.append(post["id"])
+        return []
+
+    services.cards.send = send
+    assert (await http.post("/api/curation/offer", headers=auth())).json() == {"result": "offered"}
+    offers = (await http.get("/api/posts?tab=proposed", headers=auth())).json()["items"]
+    assert len(offers) == 1 and offers[0]["reasons"] and "Клуб офіційно" in offers[0]["text_html"]
+    assert (await http.get("/api/overview", headers=auth())).json()["proposed"] is True
+    declined = await http.post(f"/api/posts/{offers[0]['id']}/decline", headers=auth(), json={"reason": "topic"})
+    assert declined.json() == {"result": "empty"}
+    assert (await services.feedback.selections(OWNER))[0]["reason"] == "Не підходить тематика"
+    settings = (await http.patch("/api/settings", headers=auth(), json={"selection_mode": "autopilot"})).json()
+    assert settings["selection_mode"] == "autopilot" and settings["accuracy"]["decisions"] == 1

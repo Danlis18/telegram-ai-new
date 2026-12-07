@@ -20,7 +20,6 @@ from app.db.feedback import REJECTION_REASONS
 from app.db.posts import FAILED, READY, RECEIVED, REJECTED, SCHEDULED, SKIPPED
 from app.services.ai.editor import AIEditor, normalize_post_html
 from app.services.ai.images import AIImages
-from app.services.policy import current_period
 from app.services.publishing.service import PublishingService, PublishOutcome
 from app.services.telegram_media import TelegramMedia
 
@@ -61,7 +60,8 @@ class PostActions:
         self.publishing = publishing
         self.cards = cards
         self.media = media
-        self.replacement_requested: Callable[[], None] = lambda: None
+        # Set by the curator: a rejected post frees its slot for the next news.
+        self.after_reject: Callable[[int], None] = lambda user_id: None
         publishing.subscribe(self._on_published)
 
     async def _post(self, user_id: int, post_id: int, statuses: tuple[str, ...] | None = None) -> dict:
@@ -73,8 +73,11 @@ class PostActions:
         return post
 
     # ---- new ready post ------------------------------------------------------------------------
-    async def deliver_ready(self, user_id: int, post_id: int, candidate) -> None:
-        """Upload media with the moderation card, then run the workspace's automation."""
+    async def deliver_ready(self, user_id: int, post_id: int, candidate, *, publish: bool = False) -> None:
+        """Upload media with the moderation card, then run the workspace's automation.
+
+        ``publish`` queues the post even when the workspace publishes by hand (the autopilot).
+        """
         post = {**await self._post(user_id, post_id), "status": READY}
         uploads: list[tuple[str, bytes]] = []
         source_ids: list[int] = []
@@ -101,20 +104,36 @@ class PostActions:
         # Publishable only now, when the media is stored: until this moment neither a button,
         # nor the queue, nor the Mini App can publish the post without its photos.
         await self.posts.transition(user_id, post_id, (RECEIVED,), READY)
+        photos = candidate.creative is None and any(kind == "photo" for kind, _ in uploads)
+        await self._automate(user_id, post_id, photos=photos, publish=publish)
+
+    async def promote(self, user_id: int, post_id: int, *, publish: bool = False) -> None:
+        """The card and its media are already in the chat (an approved offer): it becomes a post card."""
+        await self.posts.transition(user_id, post_id, (RECEIVED,), READY)
+        await self.cards.refresh(user_id, post_id)
+        photos = any(m["media_type"] == "photo" for m in await self.posts.media(post_id))
+        await self._automate(user_id, post_id, photos=photos, publish=publish)
+
+    async def hold(self, user_id: int, post_id: int) -> None:
+        """Ready without the media it should have had: it waits for the person, whatever the automation says."""
+        await self.posts.transition(user_id, post_id, (RECEIVED,), READY)
+        if await self.posts.card(post_id):
+            await self.cards.refresh(user_id, post_id)
+        else:
+            await self.cards.send(user_id, await self._post(user_id, post_id))
+
+    async def _automate(self, user_id: int, post_id: int, *, photos: bool, publish: bool) -> None:
         try:
-            await self._automate(user_id, post_id, candidate, uploads)
+            ws = await self.workspace.settings(user_id)
+            photo_failed = False
+            if ws.photo_auto and photos:
+                result = await self.clean_photos(user_id, post_id)
+                photo_failed = bool(result.failures) and not result.edited
+            if (ws.publish_auto or publish) and not photo_failed:
+                await self.enqueue(user_id, post_id)
         except Exception:
             # The post is delivered and can be published by hand, so its status must not change.
             log.exception("Automation failed post=%s user=%s", post_id, user_id)
-
-    async def _automate(self, user_id: int, post_id: int, candidate, uploads: list[tuple[str, bytes]]) -> None:
-        ws = await self.workspace.settings(user_id)
-        photo_failed = False
-        if ws.photo_auto and candidate.creative is None and any(kind == "photo" for kind, _ in uploads):
-            result = await self.clean_photos(user_id, post_id)
-            photo_failed = bool(result.failures) and not result.edited
-        if ws.publish_auto and not photo_failed:
-            await self.enqueue(user_id, post_id)
 
     # ---- text -----------------------------------------------------------------------------------
     async def edit_text(self, user_id: int, post_id: int, new_html: str) -> dict:
@@ -191,10 +210,7 @@ class PostActions:
         if reason_code != "skip" or custom:
             reason = custom.strip() or REJECTION_REASONS.get(reason_code, reason_code)
             await self.feedback.add_rejection(user_id, post, reason)
-            period = current_period(self.settings.tz)
-            if period:
-                await self.feedback.request_replacement(user_id, post_id, period)
-                self.replacement_requested()
+        self.after_reject(user_id)
         self.publishing.schedule_changed.set()
         await self.cards.refresh(user_id, post_id)
 

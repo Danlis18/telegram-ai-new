@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import html
+import json
 import logging
 import time
 from datetime import datetime, timedelta
@@ -18,9 +20,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from pydantic import BaseModel, Field
 
 from app.core.security import InitDataError, validate_init_data
-from app.core.text import count_custom_emoji, headline
+from app.core.text import count_custom_emoji, headline, plain_multiline
 from app.core.timeutil import iso, utc_now
-from app.db.posts import ARCHIVE_STATUSES, FAILED, READY, SCHEDULED
+from app.db.feedback import REJECTION_REASONS
+from app.db.posts import ARCHIVE_STATUSES, FAILED, PROPOSED, READY, SCHEDULED
 from app.db.workspace import PERIODS, PRESETS, matching_preset
 from app.services.actions import ActionError
 from app.services.ai.editor import normalize_post_html
@@ -41,10 +44,12 @@ PUBLIC_SETTINGS = {
     "web_min_score",
     "web_max_per_day",
     "daily_fixtures_enabled",
+    "selection_mode",
     *(f"quota_{p}" for p in PERIODS),
     *(f"quota_delay_{p}" for p in PERIODS),
 }
 TABS = {
+    "proposed": ((PROPOSED,), "id DESC"),
     "ready": ((READY,), "score DESC, id DESC"),
     "scheduled": ((SCHEDULED,), "scheduled_at ASC"),
     "failed": ((FAILED,), "id DESC"),
@@ -153,7 +158,14 @@ def create_app(services) -> FastAPI:
         result = []
         for row in rows:
             target = targets.get(row.get("target_id")) or targets.get(routes.get(str(row.get("source") or "").lower())) or default
-            text = normalize_post_html(row.get("rewritten_text") or "")
+            offer = row["status"] == PROPOSED
+            ref = json.loads(row.get("source_ref") or "{}")
+            # An offer is a raw news: nothing has been rewritten yet.
+            text = (
+                html.escape(plain_multiline(row.get("original_text") or ""))
+                if offer
+                else normalize_post_html(row.get("rewritten_text") or "")
+            )
             item = {
                 "id": int(row["id"]),
                 "status": row["status"],
@@ -167,6 +179,7 @@ def create_app(services) -> FastAPI:
                 "excerpt": headline(text)[1],
                 "premium_emoji_count": count_custom_emoji(text),
                 "last_error": row.get("last_error") or "",
+                "reasons": (ref.get("reasons") or []) if offer else [],
                 "target": {"id": target["id"], "title": target.get("title") or target["channel_ref"]} if target else None,
                 "media": [
                     {
@@ -214,6 +227,8 @@ def create_app(services) -> FastAPI:
             "quotas": await s.quotas.overview(uid, ws),
             "preset": matching_preset(ws.quotas, ws.delays),
             "openai": await s.ai.key_status(uid),
+            "selection_mode": "autopilot" if ws.autopilot else "approve",
+            "accuracy": vars(await s.curator.accuracy(uid)),
         }
 
     async def overview_payload(uid: int) -> dict:
@@ -229,6 +244,9 @@ def create_app(services) -> FastAPI:
             "sources": o.sources,
             "steps": [{"key": step.key, "title": step.title, "hint": step.hint, "done": step.done} for step in o.steps],
             "current_step": current.key if current else None,
+            "proposed": o.proposed,
+            "candidates": o.candidates,
+            "autopilot": o.autopilot,
         }
 
     # ---- health ---------------------------------------------------------------------------------
@@ -371,6 +389,21 @@ def create_app(services) -> FastAPI:
     async def post_unschedule(post_id: int, uid: int = Depends(current_user)):
         await s.actions.unschedule(uid, post_id)
         return await one(uid, post_id)
+
+    @app.post("/api/curation/offer")
+    async def curation_offer(uid: int = Depends(current_user)):
+        """Offer the best collected news now, without waiting for a slot."""
+        return {"result": await s.curator.tick(uid, force=True)}
+
+    @app.post("/api/posts/{post_id}/approve")
+    async def post_approve(post_id: int, uid: int = Depends(current_user)):
+        await s.curator.approve(uid, post_id)
+        return await one(uid, post_id)
+
+    @app.post("/api/posts/{post_id}/decline")
+    async def post_decline(post_id: int, body: RejectBody, uid: int = Depends(current_user)):
+        reason = body.custom.strip() or REJECTION_REASONS.get(body.reason, "")
+        return {"result": await s.curator.decline(uid, post_id, reason)}
 
     @app.post("/api/posts/{post_id}/reject")
     async def post_reject(post_id: int, body: RejectBody, uid: int = Depends(current_user)):

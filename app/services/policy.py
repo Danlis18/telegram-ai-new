@@ -120,12 +120,16 @@ def similarity(a: set[str], b: set[str]) -> float:
     return len(a & b) / max(1, min(len(a), len(b)))
 
 
-def is_near_duplicate(candidate: str, recent_keys: list[str], threshold: float = 0.62) -> bool:
-    """Same story reposted by several channels: compare token overlap with recent candidates."""
+def find_near_duplicate(candidate: str, recent: list[dict], threshold: float = 0.62) -> dict | None:
+    """The recent post telling the same story (several channels repost news), if any."""
     probe = tokens(candidate)
     if len(probe) < 5:
-        return False
-    return any(similarity(probe, set(key.split())) >= threshold for key in recent_keys if key)
+        return None
+    return next((row for row in recent if row.get("dedupe_key") and similarity(probe, set(row["dedupe_key"].split())) >= threshold), None)
+
+
+def is_near_duplicate(candidate: str, recent_keys: list[str], threshold: float = 0.62) -> bool:
+    return find_near_duplicate(candidate, [{"dedupe_key": key} for key in recent_keys], threshold) is not None
 
 
 # ---- quotas --------------------------------------------------------------------------------

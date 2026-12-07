@@ -76,6 +76,9 @@ LOW_VALUE_HINTS = ("opinion", "newsletter", "podcast", "quiz", "watch", "live bl
 USER_AGENT = "Mozilla/5.0 (compatible; AutoPostingBot/2.0; +https://core.telegram.org/bots)"
 
 
+CANDIDATES_PER_CYCLE = 3  # new web candidates per workspace and cycle; the curator picks among them
+
+
 @dataclass
 class WebItem:
     source: str
@@ -202,6 +205,7 @@ class WebDiscovery:
         self.health = health
         self._validators: dict[str, tuple[str, str]] = {}
         self._feed_items: dict[str, list[WebItem]] = {}
+        self._unavailable: set[str] = set()
         self._http = httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT}, follow_redirects=True, timeout=20, limits=httpx.Limits(max_connections=8)
         )
@@ -223,7 +227,9 @@ class WebDiscovery:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             log.info("Feed unavailable %s: %s", name, exc)
+            self._unavailable.add(name)
             return self._feed_items.get(url, [])
+        self._unavailable.discard(name)
         items = parse_feed(response.content, name, authority)
         self._validators[url] = (response.headers.get("ETag", ""), response.headers.get("Last-Modified", ""))
         self._feed_items[url] = items
@@ -244,11 +250,11 @@ class WebDiscovery:
         ranked.sort(key=lambda pair: pair[1], reverse=True)
         return ranked[:limit]
 
-    async def _article_image(self, item: WebItem) -> bytes | None:
-        url = item.image_url
-        if not url:
+    async def _article_image(self, article_url: str, image_url: str = "") -> bytes | None:
+        url = image_url
+        if not url and article_url:
             try:
-                response = await self._http.get(item.url, timeout=16)
+                response = await self._http.get(article_url, timeout=16)
                 text = response.text[:600_000]
             except httpx.HTTPError:
                 return None
@@ -259,7 +265,7 @@ class WebDiscovery:
             ):
                 match = re.search(pattern, text, re.I)
                 if match:
-                    url = urljoin(item.url, html.unescape(match.group(1)))
+                    url = urljoin(article_url, html.unescape(match.group(1)))
                     break
         if not url:
             return None
@@ -272,16 +278,16 @@ class WebDiscovery:
             return None
         return response.content
 
-    def _creative(self, cluster: Cluster):
+    def creative_for(self, ref: dict):
+        """The post's picture: the article's own image cleaned up, or an original one."""
+
         async def make(user_id: int, rewritten_html: str) -> bytes:
-            for item in sorted(cluster.items, key=lambda x: x.published, reverse=True):
-                source = await self._article_image(item)
-                if source:
-                    try:
-                        return await self.images.clean(user_id, source, rewritten_html)
-                    except Exception:
-                        log.info("Web image cleanup failed; generating an original creative", exc_info=True)
-                        break
+            source = await self._article_image(ref.get("url") or "", ref.get("image_url") or "")
+            if source:
+                try:
+                    return await self.images.clean(user_id, source, rewritten_html)
+                except Exception:
+                    log.info("Web image cleanup failed; generating an original creative", exc_info=True)
             return await self.images.generate(user_id, rewritten_html)
 
         return make
@@ -297,49 +303,59 @@ class WebDiscovery:
             "Перепиши лише підтверджені факти; готовий пост до ~650 символів.\n\n" + "\n\n".join(lines)
         )
         primary = re.sub(r"[^a-z0-9]+", "_", cluster.newest.source.casefold()).strip("_")[:30] or "web"
+        with_image = next((item for item in sorted(cluster.items, key=lambda x: x.published, reverse=True) if item.image_url), None)
         return Candidate(
             source=f"web:{primary}",
             message_id=int(cluster.key[:8], 16),
             text_html=html.escape(text, quote=False),
             origin_url=cluster.newest.url,
             dedupe_text=html.escape("\n".join(lines), quote=False),
+            source_ref={"url": cluster.newest.url, "image_url": with_image.image_url if with_image else "", "web_score": round(score, 1)},
         )
 
     async def run_once(self) -> dict[int, int]:
         users = await self.workspace.users_with_setting("web_sources_enabled", "true")
         if not users:
+            log.info("Web discovery: news from sites are off in every workspace")
+            self.health.mark("web_discovery", ONLINE, "off in every workspace", last_run=utc_now().isoformat(timespec="seconds"))
             return {}
         ranked = await self.ranked(10)
         accepted: dict[int, int] = {}
+        notes: list[str] = []
         start_of_day = datetime.now(self.settings.tz).replace(hour=0, minute=0, second=0, microsecond=0)
         for uid in users:
             ws = await self.workspace.settings(uid)
             today = await self.posts.count_active_between(uid, start_of_day, start_of_day + timedelta(days=1), source_prefix="web:")
             if today >= ws.web_max_per_day:
+                notes.append(f"user {uid}: daily limit {today}/{ws.web_max_per_day}")
                 continue
+            note = f"nothing scores {ws.web_min_score}+"
             for cluster, score in ranked:
                 if score < ws.web_min_score:
                     break
                 if await self.posts.has_origin(uid, [item.url for item in cluster.items]):
+                    note = "the important stories are already collected"
                     continue
-                candidate = self.candidate(cluster, score)
-                candidate.creative = self._creative(cluster)
-                outcome = await self.pipeline.process(candidate, uid)
-                if outcome.status == "ready":
+                outcome = await self.pipeline.collect(self.candidate(cluster, score), uid)
+                note = outcome.status
+                if outcome.status == "candidate":
                     accepted[uid] = accepted.get(uid, 0) + 1
-                    break  # one web post per cycle keeps the feed balanced
-                if outcome.status in {"quota", "paused"}:
+                if outcome.status == "paused" or accepted.get(uid, 0) >= CANDIDATES_PER_CYCLE:
                     break
-        self.health.mark("web_discovery", ONLINE, f"{len(ranked)} ranked stories", last_run=utc_now().isoformat(timespec="seconds"))
+            notes.append(f"user {uid}: {accepted[uid]} new candidates" if accepted.get(uid) else f"user {uid}: {note}")
+        best = f"{ranked[0][1]:.0f}" if ranked else "-"
+        feeds = f"{len(FEEDS) - len(self._unavailable)}/{len(FEEDS)} feeds"
+        log.info("Web discovery: %d stories from %s, best score %s; %s", len(ranked), feeds, best, "; ".join(notes))
+        self.health.mark(
+            "web_discovery", ONLINE, f"{len(ranked)} stories, best {best}, {feeds}", last_run=utc_now().isoformat(timespec="seconds")
+        )
         return accepted
 
     async def run(self) -> None:
         await asyncio.sleep(self.settings.web_news_initial_delay_seconds)
         while True:
             try:
-                result = await self.run_once()
-                if result:
-                    log.info("Web discovery accepted %s", result)
+                await self.run_once()
             except Exception:
                 log.exception("Web discovery cycle failed")
             await asyncio.sleep(self.settings.web_news_interval_seconds)

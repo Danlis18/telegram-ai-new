@@ -5,7 +5,6 @@ import pytest
 from app.core.config import Settings
 from app.services.ai.editor import RewriteResult
 from app.services.pipeline import Candidate, MediaItem, Pipeline
-from app.services.policy import QuotaPolicy
 
 OWNER = 1001
 
@@ -66,14 +65,6 @@ class FakeEditor:
         return self.result
 
 
-class FakeActions:
-    def __init__(self):
-        self.delivered = []
-
-    async def deliver_ready(self, user_id, post_id, candidate):
-        self.delivered.append(post_id)
-
-
 def _media():
     async def load():
         return b"jpeg"
@@ -81,34 +72,52 @@ def _media():
     return [MediaItem("photo", 1, load)]
 
 
-async def test_pipeline_gates_and_ai(repos, monkeypatch):
+async def test_collecting_costs_no_ai_and_counts_mentions(repos):
     workspace, posts, _ = repos
     settings = Settings(telegram_bot_token="1:x", admin_user_id=OWNER)
-    quotas = QuotaPolicy(posts, settings.tz)
-
-    async def always_allowed(*args, **kwargs):
-        from app.services.policy import QuotaDecision
-
-        return QuotaDecision(True, "day")
-
-    monkeypatch.setattr(quotas, "check", always_allowed)
     editor = FakeEditor(RewriteResult(True, 88, "<b>🔥 Готово</b>\n\nДеталі.", "ok"))
-    actions = FakeActions()
-    pipeline = Pipeline(settings, posts, workspace, quotas, editor, None, actions)
+    pipeline = Pipeline(settings, posts, workspace, editor)
 
     text = "Клуб офіційно оголосив про підписання нового захисника на п'ять років"
-    outcome = await pipeline.process(Candidate("chan", 10, text, _media()), OWNER)
-    assert outcome.status == "ready" and actions.delivered == [outcome.post_id]
-    assert (await pipeline.process(Candidate("chan", 10, text, _media()), OWNER)).status == "seen"
+    outcome = await pipeline.collect(Candidate("chan", 10, text, _media(), source_ref={"message_ids": [10, 11]}), OWNER)
+    assert outcome.status == "candidate"
+    assert (await pipeline.collect(Candidate("chan", 10, text, _media()), OWNER)).status == "seen"
     near = "Клуб оголосив офіційно про підписання захисника на п'ять років контракту"
-    assert (await pipeline.process(Candidate("other", 11, near, _media()), OWNER)).status == "duplicate"
-    assert (await pipeline.process(Candidate("chan", 12, "Деталі на https://bet.example", _media()), OWNER)).status == "advertising"
-    assert (await pipeline.process(Candidate("chan", 13, "коротко", _media()), OWNER)).status == "raw"
-    assert (
-        await pipeline.process(Candidate("chan", 14, "Новий текст без медіа, але достатньо довгий для обробки", []), OWNER)
-    ).status == "no_media"
-    assert editor.calls == 1  # AI was paid only for the first real candidate
+    assert (await pipeline.collect(Candidate("other", 11, near, _media()), OWNER)).status == "duplicate"
+    post = await posts.get(OWNER, outcome.post_id)
+    assert post["mentions"] == 2, "a story told by two channels counts twice"
+    assert await posts.source_ref(outcome.post_id) == {"message_ids": [10, 11], "media": 1}
+    assert (await pipeline.collect(Candidate("chan", 12, "Деталі на https://bet.example", _media()), OWNER)).status == "advertising"
+    assert (await pipeline.collect(Candidate("chan", 13, "коротко", _media()), OWNER)).status == "raw"
+    no_media = Candidate("chan", 14, "Новий текст без медіа, але достатньо довгий для обробки", [])
+    assert (await pipeline.collect(no_media, OWNER)).status == "no_media"
+    web = Candidate("web:bbc", 15, "Новина з сайту без картинки, вона з’явиться після схвалення", [])
+    assert (await pipeline.collect(web, OWNER)).status == "candidate", "a web picture is made after approval"
+    assert editor.calls == 0, "collecting never pays for AI"
 
-    editor.result = RewriteResult(False, 30, "", "weak")
-    outcome = await pipeline.process(Candidate("chan", 15, "Зовсім інша історія про тенісний турнір у Мадриді та фінал", _media()), OWNER)
-    assert outcome.status == "rejected"
+    await workspace.set_setting(OWNER, "processing_paused", True)
+    assert (
+        await pipeline.collect(Candidate("chan", 16, "Ще одна довга новина для перевірки паузи збору", _media()), OWNER)
+    ).status == "paused"
+
+
+async def test_developing_pays_once_and_respects_the_person(repos):
+    workspace, posts, _ = repos
+    settings = Settings(telegram_bot_token="1:x", admin_user_id=OWNER)
+    editor = FakeEditor(RewriteResult(False, 30, "<b>Текст</b> новини", "weak"))
+    pipeline = Pipeline(settings, posts, workspace, editor)
+    post_id = (
+        await pipeline.collect(Candidate("chan", 1, "Довга новина про трансфер нападника в англійський клуб", _media()), OWNER)
+    ).post_id
+
+    assert (await pipeline.develop(OWNER, post_id, approved=False)).status == "rejected", "the autopilot trusts the AI's doubts"
+    assert (await pipeline.develop(OWNER, post_id, approved=True)).status == "rewritten", "a person's yes overrides them"
+    assert (await posts.get(OWNER, post_id))["rewritten_text"] == "<b>Текст</b> новини" and editor.calls == 2
+
+    class Broke:
+        async def rewrite(self, *args, **kwargs):
+            raise RuntimeError("You have no credits remaining")
+
+    pipeline.editor = Broke()
+    outcome = await pipeline.develop(OWNER, post_id, approved=True)
+    assert outcome.status == "ai_error" and "no credits" in outcome.reason

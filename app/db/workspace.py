@@ -108,6 +108,8 @@ class WorkspaceSettings:
     web_max_per_day: int = 8
     fixtures_enabled: bool = False
     openai_key_encrypted: str = ""
+    autopilot: bool = False  # off: every chosen news waits for the person's approval
+    autopilot_offered: bool = False
 
     @classmethod
     def from_rows(cls, raw: dict[str, str], *, publish_default: bool, web_score: int, web_daily: int) -> WorkspaceSettings:
@@ -131,6 +133,8 @@ class WorkspaceSettings:
             web_max_per_day=_as_int(raw.get("web_max_per_day"), web_daily, 1, 20),
             fixtures_enabled=_as_bool(raw.get("daily_fixtures_enabled"), False),
             openai_key_encrypted=raw.get("openai_api_key_encrypted", ""),
+            autopilot=raw.get("selection_mode") == "autopilot",
+            autopilot_offered=_as_bool(raw.get("autopilot_offered"), False),
         )
 
 
@@ -152,6 +156,8 @@ SETTING_KEYS: dict[str, Any] = {
     "web_max_per_day": lambda v: str(_as_int(v, 8, 1, 20)),
     "daily_fixtures_enabled": lambda v: "true" if _as_bool(v, False) else "false",
     "openai_api_key_encrypted": lambda v: str(v),
+    "selection_mode": lambda v: v if v in {"approve", "autopilot"} else None,
+    "autopilot_offered": lambda v: "true" if _as_bool(v, False) else "false",
     **{f"quota_{k}": (lambda v: str(_as_int(v, 1, 0, 20))) for k in PERIODS},
     **{f"quota_delay_{k}": (lambda v: str(_as_int(v, 60, 0, 360))) for k in PERIODS},
 }
