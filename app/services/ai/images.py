@@ -85,8 +85,13 @@ class AIImages:
         return f" Additional owner instructions: {prompt}" if prompt else ""
 
     async def clean(self, user_id: int, source: bytes, context_html: str) -> bytes:
-        """Remove third-party overlays from a source photo, keep everything else, then brand it."""
+        """Remove third-party overlays from a source photo, keep everything else, then brand it.
+
+        Another channel's branded card around the photo is cut off first, by code: the edit below keeps
+        the crop, so it would leave that card in place.
+        """
         normalized = await imaging.normalize(source)
+        normalized = await imaging.unframe(normalized) or normalized
         prompt = (
             _EDIT_PROMPT
             + f" News context for identification only, never render it as text: {plain(context_html)[:900]}."

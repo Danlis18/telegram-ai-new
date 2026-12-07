@@ -250,8 +250,16 @@ class SettingsScreens(Screens):
     async def photos(self, turn: Turn) -> None:
         ws = await self.s.workspace.settings(turn.uid)
         rules = ui.esc(ui.short(ws.image_prompt, 120)) if ws.image_prompt else ui.hint("стандартно")
+        ai = (
+            "✅ увімкнено: AI прибирає чужі логотипи й водяні знаки на самому фото, за твоїми правилами"
+            if ws.photo_auto
+            else "вимкнено: логотипи, накладені на саме фото, залишаться. Увімкни, щоб AI їх прибирав (платно, лише для схвалених постів)"
+        )
         text = (
-            f"{ui.title('🖼 Фото')}\n\nAI прибирає з фото чужі написи й водяні знаки.\n\n<b>Правила</b>\n{rules}\n\n"
+            f"{ui.title('🖼 Фото')}\n\n"
+            "Завжди й безкоштовно: якщо фото з джерела вставлене в їхню картку (фон, лого, банер букмекера), "
+            "бот вирізає саме фото, а потім ставить твій логотип.\n\n"
+            f"<b>AI-чищення:</b> {ai}\n\n<b>Правила</b>\n{rules}\n\n"
             f"<b>Логотип:</b> {'додано' if ws.brand_logo_b64 else 'немає'}\n"
             f"<b>Рамка поверх фото:</b> {'увімкнено' if ws.template_enabled else 'вимкнено'}"
         )
