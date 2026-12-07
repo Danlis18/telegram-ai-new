@@ -441,3 +441,49 @@ async def test_publishing_shows_the_post_as_the_channel_will_see_it(branded):
     preview = branded.chat.last
     await branded.me.press(f"pubok:{post_id}", preview)
     assert branded.s.sender.sent and preview.message_id not in branded.chat.messages
+
+
+async def test_a_video_too_big_for_a_bot_does_not_block_the_next_news(desk, monkeypatch):
+    monkeypatch.setattr("app.services.curator.FILE_UPLOAD_LIMIT", 3)
+
+    async def big():
+        return b"0123456789"
+
+    async def fetch_media(source, message_ids):
+        if source == "chan":
+            return [MediaItem("video", message_ids[0], big)]
+        return [MediaItem("photo", message_ids[0], lambda: _jpg())]
+
+    async def _jpg():
+        return b"jpg"
+
+    desk.s.curator.reader = SimpleNamespace(fetch_media=fetch_media)
+    huge = await desk.s.pipeline.collect(
+        Candidate("chan", 10, "Відео з матчу: " + LONG, [MediaItem("video", 10, big)], source_ref={"message_ids": [10]}), OWNER
+    )
+    await desk.s.posts.db.execute("UPDATE news SET mentions=5 WHERE id=?", (huge.post_id,))  # the best one
+    fine = await desk.collect("other", 20, OTHER)
+    assert await desk.s.curator.tick(OWNER) == "offered"
+    assert (await desk.s.posts.get(OWNER, huge.post_id))["status"] == "rejected"
+    assert (await desk.s.posts.proposal(OWNER))["id"] == fine
+
+
+async def test_a_card_telegram_refuses_is_set_aside_and_the_next_is_offered(desk):
+    from telegram.error import NetworkError
+
+    first = await desk.collect("chan", 10, "Новина: " + LONG)
+    await desk.s.posts.db.execute("UPDATE news SET mentions=5 WHERE id=?", (first,))  # the best one
+    second = await desk.collect("other", 20, OTHER)
+    send_photo, calls = desk.chat.send_photo, []
+
+    async def refuse_once(chat_id, photo, **kwargs):
+        calls.append(photo)
+        if len(calls) == 1:
+            raise NetworkError("Request Entity Too Large")
+        return await send_photo(chat_id, photo, **kwargs)
+
+    desk.chat.send_photo = refuse_once
+    assert await desk.s.curator.tick(OWNER) == "offered"
+    assert (await desk.s.posts.get(OWNER, first))["status"] == "rejected"
+    assert (await desk.s.posts.proposal(OWNER))["id"] == second
+    assert await desk.s.curator.tick(OWNER) == "waiting", "the person is not paused for the news' fault"
