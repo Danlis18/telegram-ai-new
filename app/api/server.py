@@ -357,7 +357,12 @@ def create_app(services) -> FastAPI:
 
     @app.post("/api/posts/{post_id}/regenerate")
     async def post_regenerate(post_id: int, uid: int = Depends(current_user)):
-        await s.actions.regenerate(uid, post_id)
+        result = await s.actions.regenerate(uid, post_id)
+        return {**await one(uid, post_id), "meme_error": result.meme_error}
+
+    @app.post("/api/posts/{post_id}/meme")
+    async def post_meme(post_id: int, uid: int = Depends(current_user)):
+        await s.actions.make_meme(uid, post_id)
         return await one(uid, post_id)
 
     @app.post("/api/posts/{post_id}/publish")
@@ -409,11 +414,6 @@ def create_app(services) -> FastAPI:
     async def post_reject(post_id: int, body: RejectBody, uid: int = Depends(current_user)):
         await s.actions.reject(uid, post_id, body.reason, body.custom)
         return {"ok": True}
-
-    @app.post("/api/posts/{post_id}/photos/clean")
-    async def post_clean_photos(post_id: int, uid: int = Depends(current_user)):
-        result = await s.actions.clean_photos(uid, post_id)
-        return {"edited": result.edited, "total": result.total, "failures": result.failures, "post": await one(uid, post_id)}
 
     @app.post("/api/posts/{post_id}/photos/restore")
     async def post_restore_photos(post_id: int, uid: int = Depends(current_user)):

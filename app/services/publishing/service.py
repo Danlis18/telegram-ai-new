@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from app.core.config import Settings
+from app.core.text import balance_tags
 from app.core.timeutil import from_db, to_db, utc_now
 from app.db import PostsRepo, WorkspaceRepo
 from app.db.posts import FAILED, PUBLISHED, READY, SCHEDULED
-from app.services.policy import current_period
+from app.services.policy import current_period, sanitize_source
 from app.services.premium_emoji import PremiumEmoji
 from app.services.publishing.formatter import render_post
 from app.services.publishing.senders import (
@@ -150,11 +151,13 @@ class PublishingService:
         return outcome
 
     async def _premium(self, body: str | None) -> str:
-        """Every ordinary emoji of the post made Premium, also in hand-written and older posts.
+        """The post body as it goes out: without bookmaker and casino advertising or the gambling notice,
+        every ordinary emoji made Premium. Also for hand-written and older posts.
 
         The channel signature is left exactly as its owner wrote it.
         """
-        return await self.premium_emoji.apply(body or "") if self.premium_emoji else body or ""
+        body = balance_tags(sanitize_source(body or ""))
+        return await self.premium_emoji.apply(body) if self.premium_emoji else body
 
     async def _send(self, ref: str, text: str, media: list[OutgoingMedia]) -> tuple[str, list[int]]:
         if self.premium.configured:

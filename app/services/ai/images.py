@@ -21,6 +21,8 @@ _EDIT_PROMPT = (
     "Remove ONLY clear third-party advertising or foreign media branding that is not part of the news information: "
     "media/channel watermarks, PRESENTED BY blocks, publisher marks, bookmaker/casino/betting branding, promo/CTA blocks "
     "and unrelated sponsor overlays added on top of the image. "
+    "Always remove these brands wherever they are overlaid: SPECTATOR, LATERAL, BETKING, FAVBET, PARIMATCH, VBET, GGBET, "
+    "PIN-UP, COSMOLOT, SLOTS CITY and any other casino or bookmaker. "
     "PRESERVE editorial graphics and event information exactly: team logos and crests, scores, fixtures/results, match-status "
     "text, competition logos, dates, times, names and statistics that belong to the graphic. "
     "Preserve genuine details photographed on clothing and equipment (crests, jersey sponsors, numbers, manufacturer logos). "

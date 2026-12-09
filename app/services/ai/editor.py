@@ -45,6 +45,8 @@ INSTRUCTIONS = """Ти редактор україномовного Telegram-к
 У пості не пиши назв часових поясів і фраз «за київським часом» — просто «початок о 22:00».
 
 МОДЕРАЦІЯ: не вигадуй фактів, цифр, дат, сум, причин. Прибирай рекламу, CTA, промокоди, згадки джерела, букмекерів і казино. Без зовнішніх посилань.
+Застереження про азартні ігри («Участь в азартних іграх може викликати ігрову залежність…», відповідальна гра, ТОВ, ліцензії, 18+)
+і рекламу казино, букмекерів та чужих медіа (BETKING, Favbet, Parimatch, SPECTATOR, LATERAL тощо) не переписуй і не переказуй: просто видаляй повністю.
 Рекламне, сумнівне або нецікаве — publish=false.
 Будь-який матеріал, де Росія чи російські організації, клуби, спортсмени або турніри є суттєвою частиною новини, — publish=false без винятків.
 
@@ -154,7 +156,7 @@ class AIEditor:
                     model=self.settings.openai_model, instructions=INSTRUCTIONS, input=body, text=_FORMAT, **extra
                 )
 
-            return await self.router.with_optional(create, "text", prompt_cache_key="autoposting-editor-v3", **self.router.reasoning())
+            return await self.router.with_optional(create, "text", prompt_cache_key="autoposting-editor-v4", **self.router.reasoning())
 
         response = await self.router.call(user_id, run)
         data = json.loads(response.output_text or "{}")

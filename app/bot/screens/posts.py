@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from telegram.constants import ChatAction
-from telegram.error import BadRequest
 
 from app.bot import keyboards as kb
 from app.bot import ui
@@ -65,7 +64,7 @@ class PostScreens(Screens):
             "ed": self.edit_ask,
             "rg": self.regenerate,
             "or": self.original,
-            "ph": self.clean_photos,
+            "mm": self.meme,
             "pr": self.restore_photos,
             "tg": self.target_menu,
             "tgs": self.target_set,
@@ -151,7 +150,7 @@ class PostScreens(Screens):
         media = await self.s.posts.media(post["id"])
         keyboard = kb.post_more(
             post,
-            has_photo=any(m["media_type"] == "photo" for m in media),
+            can_meme=not media or any(m["media_type"] == "photo" for m in media),
             has_edited=any(m.get("edited_file_id") for m in media),
             multi_target=len(await self.s.workspace.list_targets(turn.uid)) > 1,
         )
@@ -259,9 +258,16 @@ class PostScreens(Screens):
         await turn.accept("Текст оновлено")
 
     async def regenerate(self, turn: Turn) -> None:
-        await turn.toast("AI пише новий варіант…")
+        await turn.toast("AI переписує текст і підбирає мем…")
         await self.s.bot.send_chat_action(turn.uid, ChatAction.TYPING)
-        await self.s.actions.regenerate(turn.uid, turn.number())
+        result = await self.s.actions.regenerate(turn.uid, turn.number())
+        if result.meme_error:
+            await turn.complain(f"Текст оновлено, а мем: {result.meme_error}")
+
+    async def meme(self, turn: Turn) -> None:
+        await turn.toast("Шукаю мем і пишу підпис…")
+        await self.s.bot.send_chat_action(turn.uid, ChatAction.UPLOAD_PHOTO)
+        await self.s.actions.make_meme(turn.uid, turn.number())
 
     async def original(self, turn: Turn) -> None:
         post = await self._post(turn)
@@ -272,32 +278,6 @@ class PostScreens(Screens):
         )
 
     # ---- photos ------------------------------------------------------------------------------------
-    async def clean_photos(self, turn: Turn) -> None:
-        post_id = turn.number()
-        await turn.toast("Обробляю фото, це займе до хвилини…")
-        title = ui.title("🪄 Обробка фото")
-        progress = await turn.send(f"{title}\n\n<code>{ui.bar(0, 1)}</code>")
-
-        async def update(text: str) -> None:
-            try:
-                await progress.edit_text(text, parse_mode="HTML")
-            except BadRequest:
-                pass
-
-        async def report(index: int, total: int) -> None:
-            await self.s.bot.send_chat_action(turn.uid, ChatAction.UPLOAD_PHOTO)
-            await update(f"{title}\n\n<code>{ui.bar(index - 1, total)}</code> {index} з {total}")
-
-        try:
-            result = await self.s.actions.clean_photos(turn.uid, post_id, report)
-        except ActionError as exc:
-            await update(f"{title}\n\n{ui.err(str(exc))}")
-            return
-        summary = f"{title}\n\n<code>{ui.bar(result.edited, result.total)}</code> готово {result.edited} з {result.total}"
-        if result.failures:
-            summary += "\n\n" + ui.esc("\n".join(result.failures[:4])) + "\n\n" + ui.hint("Для них залишено оригінал.")
-        await update(summary)
-
     async def restore_photos(self, turn: Turn) -> None:
         await self.s.actions.restore_photos(turn.uid, turn.number())
         await turn.toast("Оригінали повернуто")

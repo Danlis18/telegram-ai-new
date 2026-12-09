@@ -4,9 +4,11 @@ so image processing never blocks the event loop (bot, reader and API stay respon
 from __future__ import annotations
 
 import asyncio
+import functools
+import os
 from io import BytesIO
 
-from PIL import Image, ImageChops, ImageFile, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageDraw, ImageFile, ImageFilter, ImageFont, ImageOps, ImageStat, UnidentifiedImageError
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 Image.MAX_IMAGE_PIXELS = 60_000_000  # decompression-bomb guard
@@ -240,3 +242,85 @@ async def brand(data: bytes, logo: bytes | None, template: bytes | None) -> byte
     if not logo and not template:
         return data
     return await asyncio.to_thread(_brand, data, logo, template)
+
+
+# ---- memes ---------------------------------------------------------------------------------------------
+# A meme is the template picture with its caption in a white band above it, the way meme channels post
+# them: the caption never covers the picture, whatever the template's layout.
+MEME_WIDTH = 1080
+MEME_MAX_LINES = 4
+MEME_INK = (17, 17, 17)
+# The Docker image has DejaVu (fonts-dejavu-core); the others are for running the bot on a laptop.
+FONT_PATHS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
+)
+
+
+@functools.cache
+def _font_path() -> str | None:
+    return next((path for path in FONT_PATHS if os.path.exists(path)), None)
+
+
+def _font(size: int) -> ImageFont.FreeTypeFont:
+    path = _font_path()
+    return ImageFont.truetype(path, size) if path else ImageFont.load_default(size)
+
+
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        trial = f"{current} {word}".strip()
+        if current and draw.textlength(trial, font=font) > width:
+            lines.append(current)
+            current = word
+        else:
+            current = trial
+    return [*lines, current] if current else lines
+
+
+def _caption_layout(caption: str, width: int) -> tuple[ImageFont.FreeTypeFont, list[str]]:
+    """The largest font at which the caption fits the band in a few lines."""
+    draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    size = 66
+    while True:
+        font = _font(size)
+        lines = _wrap(draw, caption, font, width)
+        fits = len(lines) <= MEME_MAX_LINES and all(draw.textlength(line, font=font) <= width for line in lines)
+        if fits or size <= 30:
+            break
+        size -= 4
+    # Even lines read better than a full line and a lonely last word: narrow the band while the count holds.
+    narrow = width
+    while narrow > width // 2 and len(_wrap(draw, caption, font, narrow - 20)) == len(lines):
+        narrow -= 20
+    return font, _wrap(draw, caption, font, narrow)
+
+
+def _meme(picture: bytes, caption: str, logo: bytes | None) -> bytes:
+    image = _open(picture, "meme").convert("RGB")
+    height = max(1, round(image.height * MEME_WIDTH / image.width))
+    image = image.resize((MEME_WIDTH, height), Image.Resampling.LANCZOS)
+    if logo:
+        image = _open(_brand(_jpeg(image), logo, None), "meme").convert("RGB")
+    margin = int(MEME_WIDTH * 0.05)
+    font, lines = _caption_layout(caption, MEME_WIDTH - 2 * margin)
+    ascent, descent = font.getmetrics()
+    line_height = int((ascent + descent) * 1.12)
+    padding = int(ascent * 0.7)
+    band = padding * 2 + line_height * len(lines)
+    canvas = Image.new("RGB", (MEME_WIDTH, band + image.height), "white")
+    draw = ImageDraw.Draw(canvas)
+    for index, line in enumerate(lines):
+        x = (MEME_WIDTH - draw.textlength(line, font=font)) / 2
+        draw.text((x, padding + index * line_height), line, font=font, fill=MEME_INK)
+    canvas.paste(image, (0, band))
+    return _jpeg(canvas)
+
+
+async def meme(picture: bytes, caption: str, logo: bytes | None) -> bytes:
+    """The meme: ``caption`` in a white band above the template ``picture``, with the channel's logo."""
+    return await asyncio.to_thread(_meme, picture, caption, logo)

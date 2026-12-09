@@ -382,20 +382,25 @@
     async more() {
       state.channels ??= await act(null, () => api("channels"));
       const post = viewer.post;
-      const photo = post.media.some((m) => m.type === "photo") && !post.source.startsWith("web:");
+      const meme = !post.media.length || post.media.some((m) => m.type === "photo");
       const rows = [
-        row(labelled("retry", "Переписати наново"), { note: "AI підготує інший варіант тексту", data: 'data-action="regenerate"' }),
+        row(labelled("retry", meme ? "Переписати + мем" : "Переписати наново"), { note: meme ? "Новий текст і відомий мем із підписом замість фото" : "AI підготує інший варіант тексту", data: 'data-action="regenerate"' }),
         row(labelled("file", "Текст джерела"), { data: 'data-action="original"' }),
-        photo ? row(labelled("wand", "Прибрати водяний знак"), { note: "AI обробить фото, до хвилини", data: 'data-action="clean"' }) : "",
+        meme ? row(labelled("wand", "Новий мем"), { note: "Інший мем до цього тексту", data: 'data-action="meme"' }) : "",
         post.media.some((m) => m.edited) ? row(labelled("undo", "Повернути оригінал фото"), { data: 'data-action="restore"' }) : "",
         (state.channels?.targets.length || 0) > 1 ? row(labelled("swap", "Інший канал"), { note: esc(post.target?.title || ""), data: 'data-action="choose-target"' }) : "",
       ];
       sheet(`<h2>Ще дії</h2><div class="list">${rows.join("")}</div>${button("Закрити", 'data-action="close"', "plain")}`);
     },
     async regenerate(btn) {
-      toast("AI пише новий варіант…");
+      toast("AI переписує текст і підбирає мем…");
       const post = await act(btn, () => postAction("regenerate"));
-      if (post) { await closeLayer(true); renderViewer(post); toast("Новий варіант готовий"); }
+      if (post) { await closeLayer(true); renderViewer(post); toast(post.meme_error ? `Текст оновлено, а мем: ${post.meme_error}` : "Новий варіант готовий", { bad: !!post.meme_error }); }
+    },
+    async meme(btn) {
+      toast("Шукаю мем і пишу підпис…");
+      const post = await act(btn, () => postAction("meme"));
+      if (post) { await closeLayer(true); renderViewer(post); toast("Мем готовий"); }
     },
     async original() {
       const post = await act(null, () => api(`posts/${viewer.post.id}`));
@@ -403,14 +408,6 @@
       const text = new DOMParser().parseFromString(post.original_text || "", "text/html").body.textContent;
       const link = /^https?:/.test(post.origin_url || "") ? `<p><a href="${esc(post.origin_url)}" target="_blank" rel="noopener">Відкрити першоджерело</a></p>` : "";
       page("Текст джерела", `<div class="text">${esc(text)}</div>${link}`);
-    },
-    async clean(btn) {
-      toast("Обробляю фото, це до хвилини…");
-      const result = await act(btn, () => postAction("photos/clean"));
-      if (!result) return;
-      await closeLayer(true);
-      renderViewer(result.post);
-      toast(result.failures.length ? `Оброблено ${result.edited} з ${result.total}, для решти лишився оригінал` : "Фото готове", { bad: !result.edited });
     },
     async restore(btn) {
       const post = await act(btn, () => postAction("photos/restore"));

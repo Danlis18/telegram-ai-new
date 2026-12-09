@@ -146,16 +146,15 @@ def post_actions(post: dict) -> InlineKeyboardMarkup:
     return markup([[main("Наступний пост ➡️", f"nx:{pid}"), button(NAV_MENU, "mn")]])
 
 
-def post_more(post: dict, *, has_photo: bool, has_edited: bool, multi_target: bool) -> InlineKeyboardMarkup:
+def post_more(post: dict, *, can_meme: bool, has_edited: bool, multi_target: bool) -> InlineKeyboardMarkup:
+    """``can_meme``: the post has a photo or no media at all (a video is never replaced by a meme)."""
     pid = post["id"]
-    photo_row = []
-    if has_photo and not str(post.get("source") or "").startswith("web:"):  # web pictures are generated, nothing to clean
-        photo_row.append(button("🪄 Прибрати водяний знак", f"ph:{pid}"))
+    photo_row = [button("🎭 Новий мем", f"mm:{pid}")] if can_meme else []
     if has_edited:
         photo_row.append(button("↩️ Оригінал фото", f"pr:{pid}"))
     return markup(
         [
-            [button("🔄 Переписати наново", f"rg:{pid}"), button("📄 Текст джерела", f"or:{pid}")],
+            [button("🔄 Переписати + мем" if can_meme else "🔄 Переписати наново", f"rg:{pid}"), button("📄 Текст джерела", f"or:{pid}")],
             photo_row,
             [button("🔀 Інший канал", f"tg:{pid}")] if multi_target else [],
             [danger("🗑 Відхилити", f"rj:{pid}")] if post.get("status") == SCHEDULED else [],

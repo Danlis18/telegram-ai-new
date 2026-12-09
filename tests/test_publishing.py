@@ -55,6 +55,16 @@ async def test_publish_once_even_when_clicked_twice(repos, settings):
     assert row["status"] == "published" and row["published_via"] == "premium"
 
 
+async def test_an_older_post_goes_out_without_the_gambling_notice(repos, settings):
+    workspace, posts, _ = repos
+    text = "<b>Новина</b>\n\nДеталі матчу.\n\n<i>Участь в азартних іграх може викликати ігрову залежність. Ліцензія КРАІЛ №1.</i>"
+    post_id = await _ready_post(workspace, posts, text)
+    premium = FakeSender("premium")
+    await PublishingService(settings, posts, workspace, FakeSender("bot"), premium).publish(OWNER, post_id)
+    _, sent, _ = premium.calls[0]
+    assert sent.startswith("<b>Новина</b>\n\nДеталі матчу.") and "залежність" not in sent and "<i>" not in sent
+
+
 async def test_falls_back_to_bot_when_premium_cannot_write(repos, settings):
     workspace, posts, _ = repos
     post_id = await _ready_post(workspace, posts)

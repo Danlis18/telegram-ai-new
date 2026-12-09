@@ -16,8 +16,43 @@ from app.db.workspace import PERIODS, WorkspaceSettings
 
 _AD_TAG_RE = re.compile(r"(?i)(#реклама|#промо|#promo|#advertising|#ad\b|#партнер|#sponsored)")
 _URL_RE = re.compile(r"(?i)(https?://\S+|www\.\S+|t\.me/\S+|telegram\.me/\S+)")
-_BOOKMAKER_RE = re.compile(r"(?i)(bet\s*king|бет\s*кінг|беткінг)")
 
+# ---- bookmakers, casinos and their legal notice ------------------------------------------------
+# Bookmakers and casinos sponsor many sports channels: their brand, a promo line and the legal notice
+# («Участь в азартних іграх може викликати ігрову залежність… ТОВ «…» Ліцензія…») ride along with the news.
+# None of it is news, so it is cut out by code, never rewritten.
+_BRAND_NAMES = (
+    r"bet\s*king|бет\s*кінг|беткінг|беткинг|fav\s*bet|фав\s*бет|фавбет|pari\s*match|парі\s*матч|пари\s*матч|паріматч|париматч|"
+    r"vbet|вбет|gg\s*bet|ггбет|mel\s*bet|мелбет|mostbet|мостбет|1\s*x\s*bet|1\s*х\s*бет|fon\s*bet|фонбет|22bet|betwinner|"
+    r"bwin|bet\s*365|unibet|1win|leonbet|marathonbet|betfair|ladbrokes|william\s*hill|spinbetter|pin-?up|пін-?ап|пин-?ап|"
+    r"cosmolot|космолот|slots?\s*city|слотс?\s*сіті|слотс\s*ю\.?\s*ей\.?|first\s*casino|фьорст\s*казино|"
+    r"champion\s*casino|vulkan\s*casino|казино\s*вулкан|supergra|супергра|спектатор|латерал"
+)
+# Any word containing a brand goes: its hashtag, @channel and link too (tags around it stay). Ukrainian
+# endings are allowed («від Беткінгу»), a longer word is another word («латеральний»).
+_BRAND_RE = re.compile(rf"(?iu)[^\s<>]*(?<![а-яіїєґa-z])(?:{_BRAND_NAMES})[а-яіїєґ]{{0,3}}(?![а-яіїєґa-z])[^\s<>]*")
+# Media brands that are also English words («spectators», «lateral ligament»): only as a brand is written.
+_MEDIA_BRAND_RE = re.compile(r"[^\s<>]*(?:\bSPECTATOR(?:\s+SPORTS?)?\b|\bSpectator\s+Sports?\b|\bLATERAL\b)[^\s<>]*")
+_PROMO_RE = re.compile(
+    r"(?iu)промокод|promo\s*code|фрі\s*спін|фріспін|фриспин|free\s*spins?|фрі\s*бет|фрібет|фрибет|free\s*bets?|депозит|"
+    r"deposit|кешбек|кэшбек|cashback|джекпот|jackpot|казино|casino|букмекер|bookmaker|бонус\s+(?:на|до|за)\b"
+)
+_CALL_RE = re.compile(
+    r"(?iu)👉|➡|→|https?://|t\.me/|переходь|переходи|забирай|отримай|отримуй|грай\b|грайте|роби\s+ставк|став\s+на|"
+    r"реєструйся|зареєструйся|регистрируйся|кеф\b|коеф\w*\s+\d"
+)
+# Sentences of the legal notice. Each phrase is the notice's own, never a news fact: a story about a
+# player's gambling addiction keeps its words.
+_NOTICE_RE = re.compile(
+    r"(?iu)може\s+викликати\s+ігров|может\s+вызвать\s+игров|відповідальн\w*\s+гр[иіа]\b|ответственн\w*\s+игр|"
+    r"грайте\s+відповідально|играйте\s+ответственно|responsibl[ey]\s+gambl|gamble\s+responsibly|дотримуйтес\w*\s+правил|"
+    r"соблюдайте\s+правил|ліцензі\w*\s+(?:на\s+провадження|кра[іи]л|№)|лицензи\w*\s+на\s+осуществлени|"
+    r"строк\s+дії\s+ліцензі|срок\s+действия\s+лицензи|регулювання\s+азартних|регулированию\s+азартных|\bкра[іи]л\b|"
+    r"^\W*тов\s*[«\"„]|^\W*(?:18|21)\s*\+\W*$"
+)
+_SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+")
+_TAG_ONLY_RE = re.compile(r"<[^<>]*>")
+_EMPTY_PAIR_RE = re.compile(r"<(b|i|u|s|em|strong|code|blockquote)>\s*</\1>")
 # Russia-related content is never published (applies to every workspace). Endings are listed
 # explicitly because a bare "росс"/"росі" stem would also match the surname Rossi (Россі, Росси).
 RUSSIA_RE = re.compile(
@@ -77,9 +112,63 @@ _STOP = {
 }
 
 
+def _is_ad_line(text: str) -> bool:
+    """A promo line: a bookmaker with a bonus or a call to act, or casino promo words."""
+    branded = bool(_BRAND_RE.search(text) or _MEDIA_BRAND_RE.search(text))
+    promo = len(_PROMO_RE.findall(text))
+    return (branded and (promo > 0 or bool(_CALL_RE.search(text)))) or promo >= 2 or (promo > 0 and bool(_URL_RE.search(text)))
+
+
+def _without_notice(line: str) -> str:
+    """The line without the legal notice's sentences; their tags stay so the HTML keeps its shape."""
+    sentences = _SENTENCE_RE.split(line)
+    if not any(_NOTICE_RE.search(plain(s)) for s in sentences):
+        return line
+    kept = [s if not _NOTICE_RE.search(plain(s)) else "".join(_TAG_ONLY_RE.findall(s)) for s in sentences]
+    return " ".join(part for part in kept if part)
+
+
+def _punctuation_after(match: re.Match) -> str:
+    """A removed brand token gives back the comma or dot it ended with: «став Беткінг, повідомила»."""
+    token = match.group(0)
+    return token[len(token.rstrip(",.!?;:)»")) :]
+
+
+def _without_brands(line: str) -> str:
+    cleaned = _MEDIA_BRAND_RE.sub(_punctuation_after, _BRAND_RE.sub(_punctuation_after, line))
+    if cleaned == line:
+        return line
+    if not letters(plain(cleaned)):  # only an emoji or a dash was left of «🥇 SPECTATOR SPORTS»
+        return "".join(_TAG_ONLY_RE.findall(cleaned))
+    cleaned = re.sub(r"[ \t]{2,}", " ", _EMPTY_PAIR_RE.sub("", cleaned))
+    return re.sub(r"[ \t]+([,.!?;])", r"\1", cleaned).strip()
+
+
+def strip_gambling(text: str) -> str:
+    """Cut out bookmaker and casino advertising, their brands and the gambling legal notice."""
+    lines: list[str] = []
+    carry = ""  # tags of a removed line, kept so the HTML stays balanced
+    for raw in (text or "").splitlines():
+        visible = plain(raw)
+        line = _without_notice(raw)  # first: the notice's company and licence would make a news line look like an ad
+        ad = _is_ad_line(plain(line))
+        line = "".join(_TAG_ONLY_RE.findall(line)) if ad else _without_brands(line)
+        if visible and not plain(line):  # nothing of the line is left but its tags
+            if lines:
+                lines[-1] += line
+            else:
+                carry += line
+            continue
+        lines.append(carry + line)
+        carry = ""
+    if carry and lines:
+        lines[-1] += carry
+    result = _EMPTY_PAIR_RE.sub("", "\n".join(lines))
+    return re.sub(r"\n{3,}", "\n\n", result)
+
+
 def sanitize_source(text: str) -> str:
-    cleaned = _BOOKMAKER_RE.sub("", text or "")
-    cleaned = re.sub(r"(?i)\S*betking\S*", "", cleaned)
+    cleaned = strip_gambling(text or "")
     return "\n".join(line.rstrip() for line in cleaned.splitlines()).strip()
 
 
@@ -160,7 +249,10 @@ def strip_source_footer(text_html: str, source: str, known_endings: frozenset[st
 def advertising_reason(text: str) -> str | None:
     if _AD_TAG_RE.search(text or ""):
         return "advertising hashtag"
-    if _URL_RE.search(sanitize_source(text)):
+    cleaned = sanitize_source(text)
+    if _PROMO_RE.search(plain(text)) and len(letters(plain(cleaned))) < 25:
+        return "gambling advertising"  # nothing but a bookmaker's or a casino's promo
+    if _URL_RE.search(cleaned):
         return "external link"
     return None
 

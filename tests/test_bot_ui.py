@@ -50,8 +50,15 @@ def test_card_shows_few_buttons_and_the_main_one_first():
         rows = kb.post_actions({"id": 7, "status": status}).inline_keyboard
         assert len(rows) <= 4 and rows[0][0].callback_data == "pub:7" and rows[0][0].style == "success"
         assert sum(button.style == "success" for row in rows for button in row) == 1, "one main action"
-    more = kb.post_more({"id": 7, "status": "ready", "source": "web:bbc"}, has_photo=True, has_edited=False, multi_target=False)
-    assert "ph:7" not in {b.callback_data for row in more.inline_keyboard for b in row}, "generated pictures have nothing to clean"
+
+    def more(**flags) -> dict[str, str]:
+        rows = kb.post_more({"id": 7, "status": "ready", "source": "@club"}, has_edited=False, multi_target=False, **flags).inline_keyboard
+        return {b.callback_data: b.text for row in rows for b in row}
+
+    photo = more(can_meme=True)
+    assert "mm:7" in photo and "мем" in photo["rg:7"] and "ph:7" not in photo, "regenerating makes a meme instead of cleaning"
+    video = more(can_meme=False)
+    assert "mm:7" not in video and "мем" not in video["rg:7"], "a video is never replaced by a meme"
 
 
 def test_channel_picker_asks_only_for_the_right_to_post():

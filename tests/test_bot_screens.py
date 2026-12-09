@@ -352,13 +352,13 @@ async def empty(repos):
 async def test_every_reachable_button_works(world, monkeypatch):
     """Walk the whole bot from the menu and from every card, pressing everything that is on the screen."""
 
-    async def regenerate(*args): ...
-    async def clean(*args):
-        return SimpleNamespace(edited=1, total=2, failures=[NASTY])
+    async def nothing(*args): ...
+    async def regenerate(*args):
+        return SimpleNamespace(meme_error=NASTY)
 
     monkeypatch.setattr(world.s.actions, "regenerate", regenerate)
-    monkeypatch.setattr(world.s.actions, "clean_photos", clean)
-    monkeypatch.setattr(world.s.actions, "restore_photos", regenerate)
+    monkeypatch.setattr(world.s.actions, "make_meme", nothing)
+    monkeypatch.setattr(world.s.actions, "restore_photos", nothing)
     errors = []
     monkeypatch.setattr("app.bot.application.log.exception", lambda *a: errors.append(a))
     # Pressed last, each from its own screen: they remove what other buttons need.
