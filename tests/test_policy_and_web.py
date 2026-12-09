@@ -94,6 +94,7 @@ def test_casino_and_bookmaker_advertising_goes_with_its_brands():
     text = "Мудрик повернувся до тренувань.\n\n🔥 Ставки на матч у FAVBET 👉 бонус до 5000 грн\n\n🥇 SPECTATOR SPORTS"
     assert sanitize_source(text) == "Мудрик повернувся до тренувань."
     assert sanitize_source("Звичайна новина. #betking LATERAL @parimatch_ua") == "Звичайна новина."
+    assert sanitize_source("Мудрик забив.\n⚽ Lateral Футбол | @lateral_footbali") == "Мудрик забив.", "a channel's signature line"
     assert sanitize_source("Партнер ліги — <b>Беткінг</b>, повідомила УПЛ.") == "Партнер ліги —, повідомила УПЛ."
     assert advertising_reason("Забирай 500 фріспінів у казино за реєстрацію!") == "gambling advertising"
 

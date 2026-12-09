@@ -32,7 +32,9 @@ _BRAND_NAMES = (
 # endings are allowed («від Беткінгу»), a longer word is another word («латеральний»).
 _BRAND_RE = re.compile(rf"(?iu)[^\s<>]*(?<![а-яіїєґa-z])(?:{_BRAND_NAMES})[а-яіїєґ]{{0,3}}(?![а-яіїєґa-z])[^\s<>]*")
 # Media brands that are also English words («spectators», «lateral ligament»): only as a brand is written.
-_MEDIA_BRAND_RE = re.compile(r"[^\s<>]*(?:\bSPECTATOR(?:\s+SPORTS?)?\b|\bSpectator\s+Sports?\b|\bLATERAL\b)[^\s<>]*")
+_MEDIA_BRAND_RE = re.compile(
+    r"[^\s<>]*(?:\b(?:SPECTATOR|Spectator)(?:\s+(?:SPORTS?|Sports?))?\b|\b(?:LATERAL|Lateral)\b|(?i:(?:[@#]|t\.me/)(?:lateral|spectator)\w*))[^\s<>]*"
+)
 _PROMO_RE = re.compile(
     r"(?iu)промокод|promo\s*code|фрі\s*спін|фріспін|фриспин|free\s*spins?|фрі\s*бет|фрібет|фрибет|free\s*bets?|депозит|"
     r"deposit|кешбек|кэшбек|cashback|джекпот|jackpot|казино|casino|букмекер|bookmaker|бонус\s+(?:на|до|за)\b"
@@ -138,7 +140,7 @@ def _without_brands(line: str) -> str:
     cleaned = _MEDIA_BRAND_RE.sub(_punctuation_after, _BRAND_RE.sub(_punctuation_after, line))
     if cleaned == line:
         return line
-    if not letters(plain(cleaned)):  # only an emoji or a dash was left of «🥇 SPECTATOR SPORTS»
+    if len(re.findall(r"\w{2,}", plain(cleaned))) <= 1:  # what is left of «🥇 SPECTATOR SPORTS» or «⚽ Lateral Футбол»
         return "".join(_TAG_ONLY_RE.findall(cleaned))
     cleaned = re.sub(r"[ \t]{2,}", " ", _EMPTY_PAIR_RE.sub("", cleaned))
     return re.sub(r"[ \t]+([,.!?;])", r"\1", cleaned).strip()
