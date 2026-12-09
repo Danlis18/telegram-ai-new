@@ -21,6 +21,7 @@ from app.db.posts import FAILED, READY, RECEIVED, REJECTED, SCHEDULED, SKIPPED
 from app.services import imaging
 from app.services.ai.editor import AIEditor, normalize_post_html
 from app.services.ai.images import AIImages
+from app.services.ai.memes import AIMemes, MemeError
 from app.services.publishing.service import PublishingService, PublishOutcome
 from app.services.telegram_media import TelegramMedia
 
@@ -30,6 +31,12 @@ EDITABLE = (READY, SCHEDULED, FAILED)
 
 class ActionError(ValueError):
     """User-facing validation error (message is safe to show)."""
+
+
+@dataclass
+class Regenerated:
+    post: dict
+    meme_error: str | None = None  # the text is new even when the meme did not work out
 
 
 @dataclass
@@ -51,6 +58,7 @@ class PostActions:
         publishing: PublishingService,
         cards: CardService,
         media: TelegramMedia,
+        memes: AIMemes | None = None,
     ) -> None:
         self.settings = settings
         self.posts = posts
@@ -61,6 +69,7 @@ class PostActions:
         self.publishing = publishing
         self.cards = cards
         self.media = media
+        self.memes = memes
         # Set by the curator: a rejected post frees its slot for the next news.
         self.after_reject: Callable[[int], None] = lambda user_id: None
         publishing.subscribe(self._on_published)
@@ -154,13 +163,51 @@ class PostActions:
         await self.cards.refresh(user_id, post_id)
         return await self._post(user_id, post_id)
 
-    async def regenerate(self, user_id: int, post_id: int) -> dict:
+    async def regenerate(self, user_id: int, post_id: int) -> Regenerated:
+        """A new text, then a meme for it in place of the photo."""
         post = await self._post(user_id, post_id, EDITABLE)
         result = await self.editor.rewrite(user_id, post.get("original_text") or "", post.get("source") or "", with_preferences=False)
         if not result.text:
             raise ActionError(result.reason or "AI не підготував текст")
         await self.posts.update(user_id, post_id, rewritten_text=result.text, score=result.score)
         await self.cards.refresh(user_id, post_id)
+        try:
+            return Regenerated(await self.make_meme(user_id, post_id))
+        except ActionError as exc:
+            return Regenerated(await self._post(user_id, post_id), str(exc))
+        except Exception:
+            log.exception("Meme for post=%s failed", post_id)
+            return Regenerated(await self._post(user_id, post_id), "не вдалося, спробуй «🎭 Новий мем»")
+
+    async def make_meme(self, user_id: int, post_id: int) -> dict:
+        """Put a famous meme with a caption about this news on the post, as its first photo.
+
+        The original photo stays stored: «Оригінал фото» brings it back.
+        """
+        post = await self._post(user_id, post_id, EDITABLE)
+        if self.memes is None:
+            raise ActionError("Меми не налаштовано")
+        media = await self.posts.media(post_id)
+        photos = [m for m in media if m["media_type"] == "photo"]
+        if media and not photos:
+            raise ActionError("У пості відео: мем ставлю лише замість фото")
+        try:
+            meme = await self.memes.make(user_id, post.get("rewritten_text") or "")
+        except MemeError as exc:
+            raise ActionError(str(exc)) from exc
+        if photos:
+            cover = photos[0]
+            new_ids = await self.cards.replace_media(user_id, post_id, {cover["position"]: meme.image})
+            if cover["position"] not in new_ids:
+                raise ActionError("Telegram не прийняв мем, спробуй ще раз")
+            await self.posts.set_media_edit(cover["id"], new_ids[cover["position"]])
+            await self.cards.refresh(user_id, post_id)
+        else:  # a text post gets its first picture: the card is sent again with it
+            file_ids = await self.cards.send(user_id, post, uploads=[("photo", meme.image)])
+            if not file_ids:
+                raise ActionError("Telegram не прийняв мем, спробуй ще раз")
+            await self.posts.replace_media(post_id, [{"media_type": "photo", "original_file_id": file_ids[0]}])
+            await self.cards.refresh(user_id, post_id)
         return await self._post(user_id, post_id)
 
     # ---- photos ------------------------------------------------------------------------------------

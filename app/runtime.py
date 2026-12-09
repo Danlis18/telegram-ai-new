@@ -27,6 +27,7 @@ from app.services.actions import PostActions
 from app.services.ai.client import OpenAIRouter
 from app.services.ai.editor import AIEditor
 from app.services.ai.images import AIImages
+from app.services.ai.memes import AIMemes
 from app.services.channel_access import ChannelAccess
 from app.services.collection_report import CollectionReport
 from app.services.curator import Curator
@@ -79,6 +80,7 @@ class Services:
     report: CollectionReport
     curator: Curator
     bot_username: str = ""  # known after the bot has started
+    memes: AIMemes | None = None
 
     def sources_changed(self) -> None:
         self.reader.sync_requested.set()
@@ -114,11 +116,12 @@ async def build_services(settings: Settings) -> Services:
     premium_emoji = PremiumEmoji(premium, workspace)
     editor = AIEditor(settings, ai, workspace, feedback, premium_emoji)
     images = AIImages(settings, ai, workspace, feedback)
+    memes = AIMemes(settings, ai, workspace, feedback, images)
     emoji = EmojiService(feedback)
     quotas = QuotaPolicy(posts, settings.tz)
     publishing = PublishingService(settings, posts, workspace, BotSender(bot), premium, premium_emoji)
     cards = CardService(settings, bot, posts, workspace, feedback)
-    actions = PostActions(settings, posts, workspace, feedback, editor, images, publishing, cards, media)
+    actions = PostActions(settings, posts, workspace, feedback, editor, images, publishing, cards, media, memes)
 
     async def tell_owner(text: str) -> None:
         if settings.admin_user_id:
@@ -142,6 +145,7 @@ async def build_services(settings: Settings) -> Services:
         ai=ai,
         editor=editor,
         images=images,
+        memes=memes,
         emoji=emoji,
         quotas=quotas,
         premium=premium,
@@ -236,7 +240,15 @@ async def run() -> None:
     finally:
         log.info("Shutting down")
         await health.stop_all()
-        for closer in (services.reader.stop, bot_app.stop, api.stop, services.premium.stop, services.web.close, services.ai.close):
+        for closer in (
+            services.reader.stop,
+            bot_app.stop,
+            api.stop,
+            services.premium.stop,
+            services.web.close,
+            services.ai.close,
+            *([services.memes.close] if services.memes else []),
+        ):
             with contextlib.suppress(Exception):
                 await closer()
         await services.db.close()
